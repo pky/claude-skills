@@ -53,7 +53,7 @@ xcrun simctl install <UDID> <DerivedData>/Build/Products/<構成名>-iphonesimul
 
 - -configuration は指定せず、スキームの既定構成でビルドする
 - スキーム、構成名、バンドル ID は対象リポジトリの指示ファイル（CLAUDE.md、AGENTS.md）か `xcodebuild -list` で調べる
-- 起動は mobile_launch_app (packageName: バンドル ID)
+- 4 を mobile_ ツールで行うときは `mobile_launch_app` (packageName: バンドル ID) で起動する。4e で e2e の MCP を使うときは `xcrun simctl launch <UDID> <バンドル ID>` で起動する
 
 ## 4. 操作して確認する
 
