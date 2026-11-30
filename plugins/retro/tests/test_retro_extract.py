@@ -1095,6 +1095,98 @@ class RetroExtractTests(unittest.TestCase):
             ],
         })
 
+    def test_second_pull_request_counts_message_after_creation_without_new_request(self):
+        first_url = "https://github.com/o/r/pull/1"
+        second_url = "https://github.com/o/r/pull/2"
+        first_closed_at = "2026-11-15T12:30:00Z"
+        second_closed_at = "2026-11-15T15:00:00Z"
+        correction_at = "2026-11-15T14:00:00Z"
+        self.write_log([
+            self.human("PRを2つ作って", timestamp=OLD),
+            *self.pr_result(first_url),
+            *self.pr_result(second_url, timestamp="2026-11-15T13:00:00Z"),
+            self.human("PR2のテストを直して", timestamp=correction_at),
+        ])
+        self.assertEqual(self.extract_pull_requests((first_url, first_closed_at),
+                                                   (second_url, second_closed_at)), {
+            "merged": 2, "autonomous": 1, "items": [{
+                "url": second_url, "project": "project-a", "session": "session-a",
+                "merged_at": second_closed_at,
+                "messages": [{"timestamp": correction_at, "text": "PR2のテストを直して"}],
+            }],
+        })
+
+    def test_first_pull_request_counts_first_human_message_after_creation(self):
+        url = "https://github.com/o/r/pull/1"
+        closed_at = "2026-11-15T14:00:00Z"
+        correction_at = "2026-11-15T13:00:00Z"
+        self.write_log([
+            *self.pr_result(url),
+            self.human("テストを直して", timestamp=correction_at),
+        ])
+        self.assertEqual(self.extract_pull_requests((url, closed_at)), {
+            "merged": 1, "autonomous": 0, "items": [{
+                "url": url, "project": "project-a", "session": "session-a",
+                "merged_at": closed_at,
+                "messages": [{"timestamp": correction_at, "text": "テストを直して"}],
+            }],
+        })
+
+    def test_pull_request_before_since_sets_start_for_next_pull_request(self):
+        old_url = "https://github.com/o/r/pull/1"
+        new_url = "https://github.com/o/r/pull/2"
+        old_closed_at = "2026-11-10T12:00:00Z"
+        new_closed_at = "2026-11-15T14:00:00Z"
+        correction_at = "2026-11-15T13:00:00Z"
+        self.write_log([
+            self.human("最初のPRの依頼", timestamp="2026-11-08T10:00:00Z"),
+            self.human("最初のPRへの追加依頼", timestamp="2026-11-08T11:00:00Z"),
+            *self.pr_result(old_url, timestamp=OLD),
+            self.human("次のPRの依頼", timestamp=RECENT),
+            *self.pr_result(new_url),
+            self.human("次のPRへの追加依頼", timestamp=correction_at),
+        ])
+        self.assertEqual(self.extract_pull_requests((old_url, old_closed_at),
+                                                   (new_url, new_closed_at)), {
+            "merged": 1, "autonomous": 0, "items": [{
+                "url": new_url, "project": "project-a", "session": "session-a",
+                "merged_at": new_closed_at,
+                "messages": [{"timestamp": correction_at, "text": "次のPRへの追加依頼"}],
+            }],
+        })
+
+    def test_merged_argument_preserves_blocked_failures_and_corrections(self):
+        url = "https://github.com/o/r/pull/1"
+        self.write_log([
+            self.human("最初の依頼", timestamp=OLD),
+            self.human("違う、期間外の訂正", timestamp=OLD),
+            *self.rejected("期間外の拒否", timestamp=OLD),
+            *self.tool_result("期間外の失敗", timestamp=OLD),
+            *self.tool_result("期間外の失敗", timestamp=OLD),
+            self.assistant("期間外の説明", timestamp=OLD),
+            self.human("違う、期間内の訂正"),
+            *self.rejected("期間内の拒否"),
+            *self.tool_result("期間内の失敗"),
+            *self.tool_result("期間内の失敗"),
+            *self.pr_result(url),
+        ])
+        without_merged = self.extract()
+        merged = self.root / "merged.json"
+        merged.write_text(json.dumps([{"url": url, "closedAt": "2026-11-15T13:00:00Z"}]),
+                          encoding="utf-8")
+        result = self.run_cli(merged=merged)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with_merged = json.loads(result.stdout)
+        self.assertEqual(with_merged["pull_requests"]["merged"], 1)
+        for field in ("blocked", "failures", "corrections", "corrections_total"):
+            with self.subTest(field=field):
+                self.assertEqual(with_merged[field], without_merged[field])
+
+    def test_empty_merged_list_returns_zero_counts_and_no_items(self):
+        self.write_log(self.pr_result("https://github.com/o/r/pull/1"))
+        self.assertEqual(self.extract_pull_requests(),
+                         {"merged": 0, "autonomous": 0, "items": []})
+
 
 if __name__ == "__main__":
     unittest.main()
