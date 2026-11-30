@@ -1,6 +1,6 @@
 ---
 name: ios-sim-check
-description: iOS シミュレータでの動作確認を、他の開発とぶつからないように空き台を借りて行う。「シミュレータで確認して」「シミュレータで見て」「sim で確認」と言われたら使う。scripts/sim-lease で空き台を取得・返却し、Mobile MCP の mobile_ ツールで操作・スクリーンショット取得する。実機の確認には使わない。
+description: iOS シミュレータでの動作確認を、他の開発とぶつからないように空き台を借りて行う。「シミュレータで確認して」「シミュレータで見て」「sim で確認」と言われたら使う。scripts/sim-lease で空き台を取得・返却し、Mobile MCP の mobile_ ツール（e2e.config.ts のあるリポジトリでは e2e の MCP）で操作・スクリーンショット取得する。実機の確認には使わない。
 ---
 
 # シミュレータ確認 (sim-lease + Mobile MCP)
@@ -42,6 +42,7 @@ xcrun simctl bootstatus <UDID>
 - 既に起動していて "Unable to boot device in current state: Booted" と出たときは、そのまま進む
 - bootstatus は起動が終わるまで待つ（初回は数十秒かかる）。boot の直後は simctl で Booted と出ても Mobile MCP の一覧に出ないので、bootstatus が Finished か "Device already booted" を出すまで次へ進まない
 - mobile_list_available_devices を呼び、取得した UDID が出ることを確認する。出なければ登録簿の台が消えているので、返却して `<SIM_LEASE> status` の別の台を試す旨をユーザーに報告する
+- mobile_list_available_devices による確認は、4 を mobile_ ツールで行うときだけ行う。4e で e2e の MCP を使うときは省く
 
 ## 3. アプリを入れる (コード変更の確認時)
 
@@ -61,6 +62,30 @@ xcrun simctl install <UDID> <DerivedData>/Build/Products/<構成名>-iphonesimul
 - タップは mobile_click_on_screen_at_coordinates、スクロールは mobile_swipe_on_screen、文字入力は mobile_type_keys
 - 画面遷移のたびにスクリーンショットを撮り直す
 - アプリ起動直後は画面が白紙のことがある。白紙なら描画待ちとみなし、同じ台でもう一度撮り直してから判断する
+
+## 4e. e2e のあるリポジトリで確認する
+
+リポジトリの直下に e2e.config.ts（.mts、.js、.mjs も）があるときは、4 の mobile_ ツールの代わりに e2e スキルに従い、e2e の MCP（mcp__e2e__*）で操作する。e2e の MCP は config の device で台を決めるので、借りた台を渡す config を作って open_session に渡す。
+
+1. リポジトリの直下に `e2e.sim-lease.config.ts` を Write で作る（毎回同じ名前で上書きする）。`<base>` は元の config のファイル名、`<target>` は iOS のターゲット名、`<UDID>` は借りた台。元の ios ターゲットの mobile() に platform と device 以外の指定があれば、同じものを足す
+
+   ```ts
+   import type { E2EConfig } from 'e2e';
+   import { mobile } from '@e2e-dev/mobile';
+   import base from './<base>';
+
+   export default {
+     ...base,
+     targets: base.targets.map((t) =>
+       t.name === '<target>' ? { ...t, engine: mobile({ platform: 'ios', device: '<UDID>' }) } : t,
+     ),
+   } satisfies E2EConfig;
+   ```
+
+2. `open_session {config: "<e2e.sim-lease.config.ts の絶対パス>", target: "<target>"}` で開き、observe、run_code、screenshot で確かめる。返却の前に close_session する
+3. テストを流すときは、この config を使わず `npx e2e run --target <target> --device <UDID>` で借りた台を渡す
+4. `e2e.sim-lease.config.ts` はコミットしない。`git check-ignore e2e.sim-lease.config.ts` で除外されていなければ、git add の対象から外し、報告に1行書く
+5. e2e の MCP がセッションに無いときは、e2e スキルの mcp の手順で登録してから、セッションの再起動を案内する
 
 ## 5. 返却する (確認が終わったら必ず実行)
 
