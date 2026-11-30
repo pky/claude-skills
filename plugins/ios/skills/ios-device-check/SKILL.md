@@ -7,7 +7,9 @@ description: iOS 実機（iPad mini / iPhone）で動作確認するときに使
 
 実機操作は mobile-mcp（MCP サーバー名 `mobile`）経由で行う。前提は USB 接続、ロック解除、WDA 起動の3つ。
 
-リポジトリに e2e.config.ts があり、その config に実機のターゲットがあるときは、この手順を使わず e2e スキルに従って e2e の MCP で操作する。
+リポジトリの直下に e2e.config.ts（.mts、.js、.mjs も）があり、その config に実機のターゲットがあるときは、この手順を使わず e2e スキルに従って e2e の MCP で操作する。
+
+この手順は ~/works/mobile-mcp-tools の start-wda.sh、stop-wda.sh、build-wda.sh を使う。プラグインには入っていないので、~/works/mobile-mcp-tools が無い Mac では端末の確認に進まず、無いことを報告して止まる。
 
 ## 手順
 
