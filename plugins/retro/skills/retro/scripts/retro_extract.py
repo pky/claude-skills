@@ -303,12 +303,15 @@ class Extractor:
             merged_count += 1
             merge_time, merged_at = self.merged[url]
             messages = self.human_messages.get(session_key, ())
-            start = next((
-                when for when, _ in messages if previous_creation is None or when > previous_creation
-            ), None)
-            if start is None:
-                continue
-            candidates = [message for when, message in messages if start < when <= merge_time]
+            # この PR の作成までに起点の依頼がなければ、前の PR の作成時刻を下限に使う。
+            lower_bound = next((
+                when for when, _ in messages
+                if when <= created_at and (previous_creation is None or when > previous_creation)
+            ), previous_creation)
+            candidates = [
+                message for when, message in messages
+                if when <= merge_time and (lower_bound is None or when > lower_bound)
+            ]
             if candidates:
                 project, session = session_key
                 items.append((merge_time, {
