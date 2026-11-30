@@ -87,10 +87,13 @@ class RetroExtractTests(unittest.TestCase):
         os.utime(path, (recent_mtime, recent_mtime))
         return path
 
-    def run_cli(self, *, root=None, days=7):
+    def run_cli(self, *, root=None, days=7, merged=None):
+        command = ["python3", str(SCRIPT), "--root", str(root if root is not None else self.root),
+                   "--now", NOW, "--days", str(days)]
+        if merged is not None:
+            command.extend(["--merged", str(merged)])
         return subprocess.run(
-            ["python3", str(SCRIPT), "--root", str(root if root is not None else self.root),
-             "--now", NOW, "--days", str(days)],
+            command,
             capture_output=True, text=True, encoding="utf-8", check=False,
         )
 
@@ -115,7 +118,7 @@ class RetroExtractTests(unittest.TestCase):
 
     def test_output_has_contract_fields(self):
         result = self.extract()
-        self.assertEqual(set(result), {
+        self.assertEqual(set(result) - {"pull_requests"}, {
             "since", "root", "files", "subagent_files", "blocked", "failures",
             "corrections_total", "corrections",
         })
@@ -877,6 +880,220 @@ class RetroExtractTests(unittest.TestCase):
         result = self.run_default_root_cli()
         self.assertEqual(result.returncode, 2)
         self.assertTrue(result.stderr.strip())
+
+    def pr_result(self, text, **kwargs):
+        return self.tool_result(text, tool_input={"command": "gh pr create --fill"},
+                                is_error=False, **kwargs)
+
+    def extract_pull_requests(self, *merged_prs):
+        merged = self.root / "merged.json"
+        merged.write_text(json.dumps([
+            {"url": url, "closedAt": closed_at} for url, closed_at in merged_prs
+        ]), encoding="utf-8")
+        result = self.run_cli(merged=merged)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)["pull_requests"]
+
+    def test_pull_requests_are_null_without_merged_argument(self):
+        self.write_log(self.pr_result("https://github.com/o/r/pull/1"))
+        result = self.extract()
+        self.assertIn("pull_requests", result)
+        self.assertIsNone(result["pull_requests"])
+
+    def test_invalid_merged_files_exit_with_code_two_and_reason(self):
+        for filename, content in (("missing.json", None), ("invalid.json", "["),
+                                  ("object.json", '{"url": "https://github.com/o/r/pull/1"}')):
+            with self.subTest(filename=filename):
+                merged = self.root / filename
+                if content is not None:
+                    merged.write_text(content, encoding="utf-8")
+                result = self.run_cli(merged=merged)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertTrue(result.stderr.strip())
+                self.assertNotIn("unrecognized arguments", result.stderr)
+
+    def test_pull_requests_count_only_urls_in_both_inputs(self):
+        merged = "https://github.com/o/r/pull/1"
+        unmerged = "https://github.com/o/r/pull/2"
+        unrecorded = "https://github.com/o/r/pull/3"
+        closed_at = "2026-11-15T13:00:00Z"
+        self.write_log(self.pr_result(merged) + self.pr_result(unmerged))
+        self.assertEqual(self.extract_pull_requests((merged, closed_at), (unrecorded, closed_at)),
+                         {"merged": 1, "autonomous": 1, "items": []})
+
+    def test_pull_requests_use_last_url_in_string_and_text_blocks(self):
+        first = "https://github.com/o/r/pull/1"
+        last_in_string = "https://github.com/o/r/pull/2"
+        last_in_blocks = "https://github.com/o/other-repo/pull/3"
+        closed_at = "2026-11-15T13:00:00Z"
+        self.write_log(self.pr_result(f"関連PR {first}\n作成したPR {last_in_string}"))
+        self.write_log(self.pr_result([
+            {"type": "text", "text": f"関連PR {first}"},
+            {"type": "text", "text": f"作成したPR {last_in_blocks}"},
+        ], session="session-b"), session="session-b")
+        self.assertEqual(self.extract_pull_requests((last_in_string, closed_at),
+                                                   (last_in_blocks, closed_at)),
+                         {"merged": 2, "autonomous": 2, "items": []})
+
+    def test_pull_requests_ignore_errors_other_tools_and_results_without_pr_urls(self):
+        failed = "https://github.com/o/r/pull/1"
+        other_tool = "https://github.com/o/r/pull/2"
+        other_command = "https://github.com/o/r/pull/3"
+        closed_at = "2026-11-15T13:00:00Z"
+        self.write_log(
+            self.tool_result(failed, tool_input={"command": "gh pr create"})
+            + self.tool_result(other_tool, tool="Read", tool_input={"command": "gh pr create"},
+                               is_error=False)
+            + self.tool_result(other_command, tool_input={"command": "gh pr view"}, is_error=False)
+            + self.pr_result("https://github.com/o/r/issues/4\nhttps://github.com/o/r/pull/draft")
+        )
+        self.assertEqual(self.extract_pull_requests((failed, closed_at), (other_tool, closed_at),
+                                                   (other_command, closed_at),
+                                                   ("https://github.com/o/r/pull/4", closed_at)),
+                         {"merged": 0, "autonomous": 0, "items": []})
+
+    def test_pull_requests_apply_since_to_result_timestamp_including_boundary(self):
+        old_pr = "https://github.com/o/r/pull/1"
+        boundary_pr = "https://github.com/o/r/pull/2"
+        closed_at = "2026-11-15T13:00:00Z"
+        self.write_log(self.pr_result(old_pr, timestamp=OLD) + self.tool_result_at_times(
+            text=boundary_pr, call_timestamp=OLD, result_timestamp=SINCE, is_error=False,
+            tool_input={"command": "cd repo && gh pr create --fill"},
+        ))
+        self.assertEqual(self.extract_pull_requests((old_pr, closed_at), (boundary_pr, closed_at)),
+                         {"merged": 1, "autonomous": 1, "items": []})
+
+    def test_pull_request_messages_exclude_initial_request_and_include_merge_timestamp(self):
+        url = "https://github.com/o/r/pull/1"
+        closed_at = "2026-11-15T13:00:00Z"
+        before_creation = "2026-11-15T11:00:00Z"
+        self.write_log([
+            self.human("最初の依頼", timestamp=OLD),
+            self.human("入力例も追加してください", timestamp=before_creation),
+            *self.pr_result(url),
+            self.human("マージと同時刻の依頼", timestamp=closed_at),
+            self.human("マージ後の依頼", timestamp="2026-11-15T13:00:01Z"),
+        ])
+        self.assertEqual(self.extract_pull_requests((url, closed_at)), {
+            "merged": 1, "autonomous": 0, "items": [{
+                "url": url, "project": "project-a", "session": "session-a", "merged_at": closed_at,
+                "messages": [
+                    {"timestamp": before_creation, "text": "入力例も追加してください"},
+                    {"timestamp": closed_at, "text": "マージと同時刻の依頼"},
+                ],
+            }],
+        })
+
+    def test_pull_request_messages_ignore_commands_notifications_and_nonhuman_records(self):
+        url = "https://github.com/o/r/pull/1"
+        self.write_log([
+            self.human("/loop 5m", timestamp="2026-11-15T09:00:00Z"),
+            self.human("<task-notification>完了</task-notification>", timestamp="2026-11-15T09:01:00Z"),
+            self.human("最初の依頼", timestamp="2026-11-15T10:00:00Z"),
+            self.human("/loop stop"),
+            self.human("<task-notification>続行</task-notification>"),
+            self.human("メタデータ", isMeta=True),
+            self.human("エージェントの発言", origin={"kind": "agent"}),
+            self.human([{"type": "text", "text": "文字列でない本文"}]),
+            self.record("user", "出所がない本文"),
+            self.record("assistant", "アシスタントの本文", origin={"kind": "human"}),
+            *self.pr_result(url),
+        ])
+        self.assertEqual(self.extract_pull_requests((url, "2026-11-15T13:00:00Z")),
+                         {"merged": 1, "autonomous": 1, "items": []})
+
+    def test_subagent_pull_request_uses_only_parent_sessions_human_messages(self):
+        url = "https://github.com/o/r/pull/1"
+        closed_at = "2026-11-15T13:00:00Z"
+        self.write_log([self.human("親の最初の依頼", timestamp=OLD),
+                        self.human("親からの追加依頼")])
+        self.write_log([self.human("サブエージェント内の発言"), *self.pr_result(url)], subagent=True)
+        self.write_log([self.human("別プロジェクトの依頼", timestamp=OLD),
+                        self.human("別プロジェクトの追加依頼")], project="project-b")
+        self.write_log([self.human("別セッションの依頼", "session-b", OLD),
+                        self.human("別セッションの追加依頼", "session-b")], session="session-b")
+        self.assertEqual(self.extract_pull_requests((url, closed_at)), {
+            "merged": 1, "autonomous": 0, "items": [{
+                "url": url, "project": "project-a", "session": "session-a", "merged_at": closed_at,
+                "messages": [{"timestamp": RECENT, "text": "親からの追加依頼"}],
+            }],
+        })
+
+    def test_second_pull_request_starts_after_previous_unmerged_pr_result(self):
+        first_url = "https://github.com/o/r/pull/1"
+        second_url = "https://github.com/o/r/pull/2"
+        closed_at = "2026-11-15T16:00:00Z"
+        correction_at = "2026-11-15T14:00:00Z"
+        call, result = self.tool_result_at_times(
+            text=first_url, call_timestamp="2026-11-15T10:00:00Z", result_timestamp=RECENT,
+            tool_input={"command": "gh pr create"}, is_error=False,
+        )
+        self.write_log([
+            self.human("最初のPRの依頼", timestamp=OLD),
+            call,
+            self.human("最初のPRの作成結果を待つ間の依頼", timestamp="2026-11-15T11:00:00Z"),
+            result,
+            self.human("/loop 5m", timestamp="2026-11-15T12:30:00Z"),
+            self.human("次のPRの依頼", timestamp="2026-11-15T13:00:00Z"),
+            self.human("次のPRへの追加依頼", timestamp=correction_at),
+            *self.pr_result(second_url, timestamp="2026-11-15T15:00:00Z"),
+        ])
+        self.assertEqual(self.extract_pull_requests((second_url, closed_at)), {
+            "merged": 1, "autonomous": 0, "items": [{
+                "url": second_url, "project": "project-a", "session": "session-a",
+                "merged_at": closed_at,
+                "messages": [{"timestamp": correction_at, "text": "次のPRへの追加依頼"}],
+            }],
+        })
+
+    def test_duplicate_pull_request_keeps_earliest_creation_across_logs(self):
+        url = "https://github.com/o/r/pull/1"
+        closed_at = "2026-11-15T15:00:00Z"
+        self.write_log(self.pr_result(url, timestamp="2026-11-15T14:00:00Z"))
+        self.write_log([self.human("最初の依頼", "session-b", OLD),
+                        self.human("作成元の追加依頼", "session-b")], session="session-b")
+        self.write_log(self.pr_result(url, session="session-b"), session="session-b", subagent=True)
+        self.assertEqual(self.extract_pull_requests((url, closed_at)), {
+            "merged": 1, "autonomous": 0, "items": [{
+                "url": url, "project": "project-a", "session": "session-b", "merged_at": closed_at,
+                "messages": [{"timestamp": RECENT, "text": "作成元の追加依頼"}],
+            }],
+        })
+
+    def test_pull_request_items_and_messages_sort_and_text_is_limited_to_200_characters(self):
+        first_created = "https://github.com/o/r/pull/1"
+        second_created = "https://github.com/o/r/pull/2"
+        autonomous_pr = "https://github.com/o/r/pull/3"
+        first_merge = "2026-11-15T14:00:00Z"
+        second_merge = "2026-11-15T15:00:00Z"
+        earlier_message = "2026-11-15T11:00:00Z"
+        later_message = "2026-11-15T13:00:00Z"
+        self.write_log([
+            self.human("最初の依頼", timestamp=OLD),
+            *self.pr_result(first_created),
+            self.human("後の追加依頼", timestamp=later_message),
+            self.human("あ" * 200 + "切り捨てる部分", timestamp=earlier_message),
+        ])
+        self.write_log([
+            self.human("別の依頼", "session-b", OLD),
+            self.human("別の追加依頼", "session-b"),
+            *self.pr_result(second_created, session="session-b", timestamp=later_message),
+        ], session="session-b")
+        self.write_log([self.human("追加依頼のないPR", "session-c", OLD),
+                        *self.pr_result(autonomous_pr, session="session-c")], session="session-c")
+        self.assertEqual(self.extract_pull_requests((first_created, second_merge),
+                                                   (second_created, first_merge),
+                                                   (autonomous_pr, later_message)), {
+            "merged": 3, "autonomous": 1, "items": [
+                {"url": second_created, "project": "project-a", "session": "session-b",
+                 "merged_at": first_merge, "messages": [{"timestamp": RECENT, "text": "別の追加依頼"}]},
+                {"url": first_created, "project": "project-a", "session": "session-a",
+                 "merged_at": second_merge, "messages": [
+                     {"timestamp": earlier_message, "text": "あ" * 200},
+                     {"timestamp": later_message, "text": "後の追加依頼"},
+                 ]},
+            ],
+        })
 
 
 if __name__ == "__main__":
