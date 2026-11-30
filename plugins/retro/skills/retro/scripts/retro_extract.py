@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""会話記録から拒否された操作、繰り返す失敗、訂正候補を抽出する。"""
+"""会話記録から拒否された操作、繰り返す失敗、訂正候補、自律 merge 率の材料を抽出する。"""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -17,6 +17,7 @@ CORRECTION_KEYWORDS = (
     "だろ", "だから", "わからない", "わかりにくい", "意味", "いや、", "いや ",
     "というか", "んだが", "んだよ",
 )
+PULL_REQUEST_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/[0-9]+\b")
 
 
 def parse_time(value):
@@ -37,6 +38,25 @@ def text_content(content):
             and isinstance(block.get("text"), str)
         )
     return ""
+
+
+def load_merged(path):
+    entries = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(entries, list):
+        raise ValueError("merge 済み PR の一覧は JSON の配列で指定してください")
+    merged = {}
+    for index, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise ValueError(f"merge 済み PR の一覧の {index} 件目は JSON オブジェクトで指定してください")
+        url = entry.get("url")
+        closed_at = entry.get("closedAt")
+        if not isinstance(url, str) or not isinstance(closed_at, str):
+            raise ValueError(f"merge 済み PR の一覧の {index} 件目に url と closedAt が必要です")
+        try:
+            merged[url] = (parse_time(closed_at), closed_at)
+        except (ValueError, OverflowError) as error:
+            raise ValueError(f"merge 済み PR の一覧の {index} 件目の closedAt が不正です") from error
+    return merged
 
 
 def reason_head(reason):
@@ -131,8 +151,11 @@ def blocked_reason(record, content):
 
 
 class Extractor:
-    def __init__(self, since):
+    def __init__(self, since, merged=None):
         self.since = since
+        self.merged = merged
+        self.pr_creations = {}
+        self.human_messages = {}
         self.blocked = {}
         self.failures = {}
         self.corrections_total = 0
@@ -190,7 +213,13 @@ class Extractor:
             parsed_time = parse_time(timestamp) if isinstance(timestamp, str) else None
         except (ValueError, OverflowError):
             parsed_time = None
-        if parsed_time is not None and parsed_time < self.since:
+        in_range = parsed_time is None or parsed_time >= self.since
+        if (self.merged and human and parsed_time is not None
+                and not content.startswith(("<", "/"))):
+            self.human_messages.setdefault(session_key, []).append((
+                parsed_time, {"timestamp": timestamp, "text": content[:200]},
+            ))
+        if not in_range and not self.merged:
             return
         metadata = {
             "project": project, "session": session,
@@ -202,8 +231,11 @@ class Extractor:
                     if isinstance(block, dict) and block.get("type") == "tool_result":
                         tool_id = block.get("tool_use_id")
                         call = calls.get((session, tool_id), {}) if isinstance(tool_id, str) else {}
-                        self.read_result(record, block, call, metadata)
-            elif human:
+                        if self.merged and parsed_time is not None:
+                            self.read_pull_request(block, call, session_key, parsed_time)
+                        if in_range:
+                            self.read_result(record, block, call, metadata)
+            elif human and in_range:
                 if first or content.startswith(("<", "/")):
                     return
                 self.corrections_total += 1
@@ -237,6 +269,59 @@ class Extractor:
                 dict(example, error=error[:200]),
             )
 
+    def read_pull_request(self, block, call, session_key, created_at):
+        if call.get("name") != "Bash" or block.get("is_error"):
+            return
+        tool_input = call.get("input")
+        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+        if not isinstance(command, str) or "gh pr create" not in command:
+            return
+        urls = PULL_REQUEST_URL.findall(text_content(block.get("content")))
+        if not urls:
+            return
+        url = urls[-1]
+        previous = self.pr_creations.get(url)
+        if previous is None or created_at < previous[0]:
+            self.pr_creations[url] = (created_at, session_key)
+
+    def pull_requests(self):
+        if self.merged is None:
+            return None
+        for messages in self.human_messages.values():
+            messages.sort(key=lambda entry: entry[0])
+        previous_creations = {}
+        merged_count = 0
+        items = []
+        for url, (created_at, session_key) in sorted(
+            self.pr_creations.items(), key=lambda entry: entry[1][0],
+        ):
+            # 集計期間外や未マージの PR も、同じセッションの次の PR の起点を決める。
+            previous_creation = previous_creations.get(session_key)
+            previous_creations[session_key] = created_at
+            if created_at < self.since or url not in self.merged:
+                continue
+            merged_count += 1
+            merge_time, merged_at = self.merged[url]
+            messages = self.human_messages.get(session_key, ())
+            # この PR の作成までに起点の依頼がなければ、前の PR の作成時刻を下限に使う。
+            lower_bound = next((
+                when for when, _ in messages
+                if when <= created_at and (previous_creation is None or when > previous_creation)
+            ), previous_creation)
+            candidates = [
+                message for when, message in messages
+                if when <= merge_time and (lower_bound is None or when > lower_bound)
+            ]
+            if candidates:
+                project, session = session_key
+                items.append((merge_time, {
+                    "url": url, "project": project, "session": session,
+                    "merged_at": merged_at, "messages": candidates,
+                }))
+        items.sort(key=lambda entry: entry[0])
+        return {"merged": merged_count, "autonomous": merged_count - len(items),
+                "items": [item for _, item in items]}
+
 
 def select_root(requested):
     candidates = ([Path(requested).expanduser()] if requested is not None else [
@@ -262,6 +347,7 @@ def main():
     parser.add_argument("--days", type=int, default=7)
     parser.add_argument("--root")
     parser.add_argument("--now", type=parse_time)
+    parser.add_argument("--merged")
     args = parser.parse_args()
     now = args.now if args.now is not None else datetime.now(timezone.utc)
     try:
@@ -269,11 +355,15 @@ def main():
     except OverflowError:
         parser.error("--days が日時の範囲を超えています")
     try:
+        merged = load_merged(args.merged) if args.merged is not None else None
+    except (OSError, ValueError) as error:
+        parser.error(f"--merged の一覧を読めません: {error}")
+    try:
         root, projects = select_root(args.root)
     except OSError as error:
         print(error, file=sys.stderr)
         return 2
-    extractor = Extractor(since)
+    extractor = Extractor(since, merged)
     counts = [0, 0]
     for project in projects:
         for subagent, pattern in ((False, "*.jsonl"), (True, "*/subagents/*.jsonl")):
@@ -296,6 +386,7 @@ def main():
             key=lambda item: parse_time(item["timestamp"]) if item["timestamp"]
             else datetime.min.replace(tzinfo=timezone.utc),
         ),
+        "pull_requests": extractor.pull_requests(),
     }
     output = json.dumps(result, ensure_ascii=False, indent=1)
     print(output.encode("utf-8", errors="backslashreplace").decode("utf-8"))
