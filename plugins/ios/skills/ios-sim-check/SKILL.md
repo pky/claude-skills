@@ -8,15 +8,15 @@ description: iOS シミュレータでの動作確認を、他の開発とぶつ
 複数の開発が同じシミュレータを奪い合わないよう、登録簿に載せた台だけを貸し出し台帳で借りて使う。
 ユーザーに手順を聞かず、以下を順に自動で実行する。
 
-この skill の Base directory にある scripts/sim-lease を `<SIM_LEASE>` と書く。
+このスキルのディレクトリにある `scripts/sim-lease` の絶対パスを `<SIM_LEASE>` とする。手順内で一時ディレクトリが必要になったら、セッションから書き込める場所に `mktemp -d "${TMPDIR:-/tmp}/ios-sim-check.XXXXXX"` で作り、返された絶対パスを `<一時ディレクトリ>` とする。
 
 ## 0. 登録簿が無いとき
 
 この Mac にある iPhone のシミュレータを ~/.config/sim-lease/pool.txt に登録する。台は作らない。登録する台を絞りたいときは pool.txt を直接編集する。UDID は Mac ごとに違うので、別の Mac から持ち込まない。
 
-1. `xcrun simctl list devices available` を実行する（リダイレクトやパイプは付けない。付けるとサンドボックスの除外から外れて失敗する）
-2. 出力をそのまま scratchpad の sim-devices.txt に Write で保存する
-3. `<SIM_LEASE> init <scratchpad>/sim-devices.txt` を実行する
+1. `xcrun simctl list devices available` を単独で実行する。CoreSimulatorService への接続が制限される場合は、実行環境の承認手順に従う
+2. 出力をそのまま `<一時ディレクトリ>/sim-devices.txt` に保存する
+3. `<SIM_LEASE> init <一時ディレクトリ>/sim-devices.txt` を実行する
 
 sim-lease は simctl を呼ばない。サンドボックス内からは CoreSimulatorService に届かないため、一覧の取得と起動は自分で `xcrun simctl` を打つ。
 
@@ -65,9 +65,9 @@ xcrun simctl install <UDID> <DerivedData>/Build/Products/<構成名>-iphonesimul
 
 ## 4e. e2e のあるリポジトリで確認する
 
-リポジトリの直下に e2e.config.ts（.mts、.js、.mjs も）があるときは、4 の mobile_ ツールの代わりに e2e スキルに従い、e2e の MCP（mcp__e2e__*）で操作する。e2e の MCP は config の device で台を決めるので、借りた台を渡す config を作って open_session に渡す。
+リポジトリの直下に e2e.config.ts（.mts、.js、.mjs も）があるときは、4 の mobile_ ツールの代わりに e2e スキルに従い、セッションで利用できる e2e MCP のツールで操作する。e2e の MCP は config の device で台を決めるので、借りた台を渡す config を作って open_session に渡す。
 
-1. リポジトリの直下に `e2e.sim-lease.config.ts` を Write で作る（毎回同じ名前で上書きする）。`<base>` は元の config のファイル名、`<target>` は iOS のターゲット名、`<UDID>` は借りた台。元の ios ターゲットの mobile() に platform と device 以外の指定があれば、同じものを足す
+1. 元の config と同じディレクトリに、今回の一時ディレクトリ名を含む `e2e.sim-lease.<一時ディレクトリ名>.config.ts` を新規作成する。すでにあるファイルへの上書きは避ける。`<base>` は元の config のファイル名、`<target>` は iOS のターゲット名、`<UDID>` は借りた台。元の iOS ターゲットの `mobile()` に platform と device 以外の指定があれば、同じものを足す
 
    ```ts
    import type { E2EConfig } from 'e2e';
@@ -82,9 +82,9 @@ xcrun simctl install <UDID> <DerivedData>/Build/Products/<構成名>-iphonesimul
    } satisfies E2EConfig;
    ```
 
-2. `open_session {config: "<e2e.sim-lease.config.ts の絶対パス>", target: "<target>"}` で開き、observe、run_code、screenshot で確かめる。返却の前に close_session する
+2. `open_session {config: "<一時 config の絶対パス>", target: "<target>"}` で開き、observe、run_code、screenshot で確かめる。返却の前に close_session する
 3. テストを流すときは、この config を使わず `npx e2e run --target <target> --device <UDID>` で借りた台を渡す
-4. `e2e.sim-lease.config.ts` はコミットしない。`git check-ignore e2e.sim-lease.config.ts` で除外されていなければ、git add の対象から外し、報告に1行書く
+4. `close_session` の後、今回作った config だけを `<一時ディレクトリ>` へ移す。失敗した場合も、セッションを閉じてから移す。移せなかった場合はコミット対象から外し、残ったファイルを報告する
 5. e2e の MCP がセッションに無いときは、e2e スキルの mcp の手順で登録してから、セッションの再起動を案内する
 
 ## 5. 返却する (確認が終わったら必ず実行)
@@ -99,14 +99,11 @@ xcrun simctl install <UDID> <DerivedData>/Build/Products/<構成名>-iphonesimul
 
 ### sim-lease が sandbox で実行できないとき(`Operation not permitted`)
 
-登録簿は ~/.config/sim-lease/pool.txt(HOME が別の場所なら、その下の .config)を Read で読む。ロックの仕組みは `mkdir` だけなので、同じ手順を手で行う。rm と rmdir が使えない環境では、返却を mv で行う。
+借りる・返す操作が実行環境で許可されていれば、登録簿とロックを使って手動で行える。登録簿は `SIM_LEASE_POOL`（既定は `~/.config/sim-lease/pool.txt`）、共用ロックの親ディレクトリは `SIM_LEASE_LOCKS`（既定は `/tmp/sim-lease-<uid>/locks`）を使う。
 
-- 借りる: `mkdir -p /tmp/sim-lease-<uid>/locks/<UDID>`(`ls /tmp/sim-lease-<uid>/locks` で他の貸出中の台を避ける。借りる前に、下の返却手順が使えることを確かめる)
-- 返す: 返却先 R=/private/tmp/claude-*/sim-lease-released を毎回同じ名前で上書きし、ファイルを増やさない(R が無ければ先に `mkdir -p R`)。
-  1. `mv -f <ロック>/owner R/owner-<UDID>`(owner が無ければ省く)
-  2. `mv -f <ロック>/time R/time-<UDID>`(time が無ければ省く)
-  3. `mv <ロック> R/`(末尾のスラッシュ付き。空のロックが R/<UDID> を置き換える。ディレクトリ単体を既存のディレクトリ名へ mv すると、その中へ入ってしまうので使わない)
-- 返却後に `ls` で状態を確かめてから報告する。他の開発が借りた台には触らない。「返せない」とユーザーに報告しない
+- 借りる前に、共用ロックと同じファイルシステム上の `<一時ディレクトリ>` に返却できることを確認する
+- 借りるときは、親ディレクトリを `mkdir -p` で用意し、登録簿の台に対して `mkdir <共用ロックの親ディレクトリ>/<UDID>` が成功した場合だけ、その台を使う。UDID のディレクトリ作成には `-p` を付けない
+- 返すときは、自分が作ったロックだけを、同名の項目がない `<一時ディレクトリ>` へ `mv <共用ロックの親ディレクトリ>/<UDID> <一時ディレクトリ>/` で移す。移動後に元の場所を確認する
 
 ## 6. 報告する
 

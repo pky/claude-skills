@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "doc",
+  "version": "0.2.0",
+  "description": "目次や図を含む1枚のHTML文書や手順書を作る"
+}

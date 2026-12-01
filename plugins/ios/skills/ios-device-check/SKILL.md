@@ -7,7 +7,7 @@ description: iOS 実機（iPad mini / iPhone）で動作確認するときに使
 
 実機操作は mobile-mcp（MCP サーバー名 `mobile`）経由で行う。前提は USB 接続、ロック解除、WDA 起動の3つ。
 
-リポジトリの直下に e2e.config.ts（.mts、.js、.mjs も）があり、その config に実機のターゲットがあるときは、この手順を使わず e2e スキルに従って e2e の MCP で操作する。
+リポジトリの直下に e2e.config.ts（.mts、.js、.mjs も）があり、その config に実機のターゲットがあるときは、e2e スキルに従い、セッションで利用できる e2e MCP のツールで操作する。
 
 この手順は ~/works/mobile-mcp-tools の start-wda.sh、stop-wda.sh、build-wda.sh を使う。プラグインには入っていないので、~/works/mobile-mcp-tools が無い Mac では端末の確認に進まず、無いことを報告して止まる。
 
@@ -30,7 +30,7 @@ sh ~/works/mobile-mcp-tools/start-wda.sh <UDID>     # 別端末
 
 `WDA ready` が出れば準備完了。失敗したら ~/Library/Logs/mobile-mcp-tools/wda.log を見る。
 
-3. mobile_* ツールで操作する
+3. セッションで利用できる `mobile` MCP の `mobile_*` ツールで操作する
    - mobile_list_available_devices で端末 ID を取る
    - mobile_launch_app に Bundle ID を渡して起動する。Bundle ID は対象リポジトリの CLAUDE.md や AGENTS.md に書かれていればそれを使い、無ければ `xcodebuild -showBuildSettings` の PRODUCT_BUNDLE_IDENTIFIER で調べる
    - mobile_list_elements_on_screen で要素と座標を取り、mobile_click_on_screen_at_coordinates でタップする

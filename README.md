@@ -37,6 +37,18 @@ codex plugin add worktrunk@pky-codex-skills
 codex plugin add herdr@pky-codex-skills
 ```
 
+HTML 文書、iOS の動作確認、記事の確認に使うプラグインは、必要なものを追加する。
+
+```bash
+codex plugin add doc@pky-codex-skills
+codex plugin add ios@pky-codex-skills
+codex plugin add clip@pky-codex-skills
+```
+
+- doc は `html-doc` を提供する。図の作成と日本語の推敲に使うスキルは「外部スキル」の節を参照する。
+- ios は `ios-sim-check` と `ios-device-check` を提供する。Mobile MCP と、対象リポジトリが使う場合は e2e スキルと e2e MCP を用意する。実機には WebDriverAgent の起動手順も必要。
+- clip は Codex の `$` スキル選択から `clip` を選び、URL と必要に応じて `my` または `all` を続ける。
+
 Codex 版は `git push` を実行せず、worktree やブランチも自動削除しない。削除は対象を明示した依頼がある場合だけ行う。
 
 更新は次のコマンドで取り込む。
@@ -45,7 +57,7 @@ Codex 版は `git push` を実行せず、worktree やブランチも自動削�
 codex plugin marketplace upgrade pky-codex-skills
 ```
 
-Claude Code 用カタログは `.claude-plugin/marketplace.json`（`pky-skills`）、Codex 用は `.agents/plugins/marketplace.json`（`pky-codex-skills`）。Codex 版の4プラグインは `codex/plugins/` に配置する。
+Claude Code 用カタログは `.claude-plugin/marketplace.json`（`pky-skills`）、Codex 用は `.agents/plugins/marketplace.json`（`pky-codex-skills`）。core・pr-auto・worktrunk・herdr の Codex 版は `codex/plugins/` にあり、doc・ios・clip は `plugins/` 配下のスキルと同梱資材を両環境で共有する。
 
 ## 外部スキル
 
@@ -53,6 +65,6 @@ Claude Code 用カタログは `.claude-plugin/marketplace.json`（`pky-skills`�
 
 - security-audit: `npx skills add cloudflare/security-audit-skill --skill security-audit` https://github.com/cloudflare/security-audit-skill
 - stack-diagram: `npx skills add caru-ini/stack-diagram` https://github.com/caru-ini/stack-diagram
-- diagram-design: Claude Code では `/plugin marketplace add cathrynlavery/diagram-design` のあと `/plugin install diagram-design@diagram-design` https://github.com/cathrynlavery/diagram-design
+- diagram-design は Claude Code では `/plugin marketplace add cathrynlavery/diagram-design` のあと `/plugin install diagram-design@diagram-design`。Codex では `codex plugin marketplace add cathrynlavery/diagram-design` のあと `codex plugin add diagram-design@diagram-design`。[配布元](https://github.com/cathrynlavery/diagram-design#install)
 - yomiyasu: `npx skills add nanaism/yomiyasu` https://github.com/nanaism/yomiyasu
 - herdr-automations、herdr-gpui-browser、herdr-mods: 出所未確認（Herdr アプリに付いてくるものと思われる）

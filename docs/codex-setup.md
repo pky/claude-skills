@@ -6,7 +6,7 @@
 
 ## 1. 導入状況と認証を確認する
 
-会社・組織の管理設定と許可範囲を優先します。まず次を確認し、導入済みのCodex・Herdrは再インストールしません。
+会社・組織の管理設定と許可範囲を優先します。この手順は、Herdr 1 の `herdr` CLI で Codex の作業者を管理する環境を対象にします。まず次を確認し、導入済みの Codex と Herdr 1 を利用します。
 
 ```bash
 codex --version
@@ -15,7 +15,7 @@ codex plugin marketplace add --help
 codex plugin add --help
 ```
 
-未導入のものだけ、会社が認める公式経路で導入します。[Codex CLI](https://developers.openai.com/codex/cli)と[Herdr](https://herdr.dev/tui/docs/install/)の公式手順を参照してください。HerdrのCLIとGUIアプリは別なので、GUIで管理する場合はアプリの有無も確認します。必要なCLI機能がない場合は、既存の導入方式を確認して更新し、上記コマンドを再確認します。
+未導入のものは、会社が認める公式経路で導入します。Sheprd を使う場合は、設定の「Tabs → Terminal backend」で Herdr 1 を使用する環境か確認します。必要な CLI 機能がない場合は、既存の導入方式を確認して更新し、上のコマンドを再確認します。 [Codex CLI](https://developers.openai.com/codex/cli) [Herdr の導入](https://herdr.dev/tui/docs/install/) [Sheprd の導入と端末バックエンド](https://github.com/sheprd-labs/sheprd#install)
 
 ```bash
 codex login status
@@ -56,6 +56,8 @@ codex plugin list --marketplace pky-codex-skills --available --json
 
 core・pr-auto・worktrunk・herdrの4件が利用可能で有効になっていることを確認します。登録済みsourceが同じでもrefが異なる場合は、その差とCLIが提供する変更方法を確認し、既存プラグインを保全して指定refに合わせます。導入に失敗した場合は今回の変更だけを戻し、旧source・refと既存プラグインの復旧を確認します。
 
+HTML 文書を作る場合は `doc`、iOS を確認する場合は `ios`、記事や X の投稿を読む場合は `clip` を必要に応じて追加します。追加したものは同じ一覧コマンドで有効か確認します。 [追加コマンドと前提](../README.md#codex-での入れ方)
+
 Worktrunk本体や `gh` も必要時に許可された方法で用意し、既存の導入を保持します。
 
 参照: [marketplaceのCLI登録](https://developers.openai.com/plugins/build/plugins#add-a-marketplace-from-the-cli)。
@@ -81,11 +83,11 @@ Worktrunk本体や `gh` も必要時に許可された方法で用意し、既�
 
 | 担当 | 初期値 |
 |---|---|
-| 統括・通常設計 | Sol（`gpt-6.1-sol`）、high |
-| 独立したテスト作成 | Sol（`gpt-6.1-sol`）、high |
-| 実装 | 別セッションのSol（`gpt-6.1-sol`）、mediumまたはhigh |
-| 通常レビュー | 独立したSol（`gpt-6.1-sol`）、high |
-| 高難度設計・重大変更の追加レビュー | Astra（`gpt-6-astra`）、high |
+| 統括・通常設計 | Sol（`gpt-6.2-sol`）、high |
+| 独立したテスト作成 | Sol（`gpt-6.2-sol`）、high |
+| 実装 | 別セッションのSol（`gpt-6.2-sol`）、mediumまたはhigh |
+| 通常レビュー | 独立したSol（`gpt-6.2-sol`）、high |
+| 高難度設計・重大変更の追加レビュー | Astra（`gpt-6.2-astra`）、high |
 | 誤字・表示文言・コメント修正、画面確認 | Terra（`gpt-6.1-terra`）、lowまたはmedium |
 | 対象の明確な検索・列挙 | Luna（`gpt-6-luna`）、high |
 
@@ -115,7 +117,7 @@ Worktrunk本体や `gh` も必要時に許可された方法で用意し、既�
 仕事用アカウントと既存providerで利用可能な場合に、トップレベルの次の2キーを設定します。既存のTOMLテーブル内へ誤って追加せず、既存キーがあればその箇所を差分更新します。
 
 ```toml
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "high"
 ```
 
@@ -125,7 +127,7 @@ model_reasoning_effort = "high"
 
 Herdrの管理ペインで新しい `codex` を起動します。Herdrの環境変数を偽装せず、実際の管理ペインを使います。まず読み取りだけで次を確認してください。
 
-- core・pr-auto・worktrunk・herdrの4プラグインが有効で、各スキルを参照できる。
+- core・pr-auto・worktrunk・herdr と、用途に応じて追加した doc・ios・clip が有効で、各スキルを参照できる。clip は `$` のスキル選択から確認する。
 - 通常起動は統括として依頼を待ち、Claude・親Codexの具体的引継ぎがあれば役割ラベルなしでも作業者になる。
 - 統括がテスト・実装・レビューの新規セッション分離、実装担当のテスト変更禁止、指定worktreeの厳守を理解している。
 - 自作ペインの終了・結果確認・非公開記録・停止状態確認後の片付けと、他者・作業中・blocked・未読・未完了ペインの保全を理解している。
@@ -133,6 +135,6 @@ Herdrの管理ペインで新しい `codex` を起動します。Herdrの環境�
 
 読み取り確認だけでは、委譲や片付けの実動作まで検証済みとはしません。必要な場合だけ許可範囲内のサンプルで分離・機械検証・自作ペインの片付けを試し、実行コマンドと結果を記録します。本番や業務リポジトリへの試験書込みはしません。
 
-最後に、変更箇所、利用モデル、4プラグインの状態、実施した検証と結果、未確認事項を報告します。未検証や失敗を完了扱いせず、設定導入の確認と実動作の確認を区別してください。
+最後に、変更箇所、利用モデル、導入したプラグインの状態、実施した検証と結果、未確認事項を報告します。未検証や失敗を完了扱いせず、設定導入の確認と実動作の確認を区別してください。
 
 問題があれば仕事Mac内の退避データと比較し、今回変更した章・キー・登録だけを差分で戻します。古い全体コピーで後から追加された設定を消さず、既存プラグインや認証を一括削除しません。

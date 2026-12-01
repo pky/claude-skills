@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "ios",
+  "version": "0.2.0",
+  "description": "iOSシミュレータを借りて確認し、iOS実機はWebDriverAgentとMobile MCPで確認する"
+}

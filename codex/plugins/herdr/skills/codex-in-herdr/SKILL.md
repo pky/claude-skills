@@ -9,6 +9,8 @@ description: Codex統括がHerdrで作業者を起動し、独立したテスト
 
 ## 開始前
 
+この手順では Herdr 1 の `herdr` CLI を使う。Sheprd から操作する場合は、端末のバックエンドが Herdr 1 のセッションを使う。
+
 Herdrを制御する前に `test "${HERDR_ENV:-}" = 1` で管理ペイン内にいることを確認する。この環境変数はHerdrの利用可否だけに使い、統括／作業者の役割判定には使わない。Herdr外ならHerdrを操作せず、利用可能な内部サブエージェントを検討する。利用手段がなければ、導入や設定変更を勝手に行わず制約を報告する。
 
 `herdr --skill` と `herdr --help` を読み、必要な `agent` / `pane` コマンドのhelpで現行構文を確認する。インストール済みCLIを正本とし、古いスキル例をそのまま実行しない。探索のために引数なしの変更コマンドを実行しない。
@@ -37,17 +39,17 @@ herdr pane split --current --direction right --cwd '<作業先の絶対パス>' 
 
 同じworktreeの編集者は常に1体とする。テスト担当が終了してから実装担当へ引き継ぎ、再委譲前に旧担当が編集を止めたことを確認する。独立した実装項目は既存のWorktrunkルールに従って分離する。環境を変更するテストと実装を並行させない。
 
-利用可能なモデルからグローバル指示の担当別初期値を選ぶ。CLI用IDはSolが `gpt-6.2-sol`、Terraが `gpt-6.1-terra`、Lunaが `gpt-6-luna`、Astraが `gpt-6-astra`。モデルが使えなければ許可内の代替か制約報告とし、利用可能と見なして先へ進めない。
+利用可能なモデルからグローバル指示の担当別初期値を選ぶ。CLI用IDはSolが `gpt-6.2-sol`、Terraが `gpt-6.1-terra`、Lunaが `gpt-6-luna`、Astraが `gpt-6.2-astra`。モデルが使えなければ許可内の代替か制約報告とし、利用可能と見なして先へ進めない。
 
 新規の空きシェルペインへ起動する例:
 
 ```bash
-herdr agent start implement-task --kind codex --pane '<返されたペインID>' -- --model gpt-6.2-sol --config 'model_reasoning_effort="high"' --sandbox workspace-write
+herdr agent start implement-task --kind codex --pane '<返されたペインID>' -- --model gpt-6.2-sol --config 'model_reasoning_effort="high"'
 ```
 
 native Codex引数は `--` の後へ渡す。`agent start` の成功は同じペインでCodexが認識され、入力可能になったことを示す。起動がblockedになったら `agent get` / `agent read` で内容を確認する。
 
-権限は親と同等以下に保つ。実装・テストは許可された範囲のworkspace-write、レビューは `--sandbox read-only` を基本とし、親がread-onlyなら編集担当を起動しない。起動前に親の実効権限・承認方針を確認し、子の既定設定と異なる制約はnative引数と引継ぎで維持する。権限拡大・承認迂回の引数や設定を追加しない。
+権限は親と同等以下に保つ。名前付きの権限プロファイルがある場合は、起動オプションで旧式のサンドボックスを指定せず、Codex 設定のプロファイルを使う。親がセッション中に権限を絞った場合は、同じ制限を保てるプロファイルで子を起動する。レビューは対象の作業ツリーが読み取り専用のプロファイルを使う。適切なプロファイルがなければ、制約を報告する。
 
 ## 依頼と待機
 
