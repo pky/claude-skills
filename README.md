@@ -10,6 +10,8 @@ pky の自作スキルを Claude Code と Codex のプラグインとして配�
 ```
 
 - core: どの環境でも使う作業の型（completion-criteria）
+  - codex-handoff: Codex に実装やテスト作成を渡すときの引継ぎとレビュー結果の裁定手順
+  - harness-rules: 指示、hook、検査スクリプト、障害チェックリストを見直すときの手順
 - pr-auto: PR を作った後の見張りと片付け（babysit）。PR を自動で進めたくない環境では入れない
 - worktrunk: Worktrunk（wt）で worktree を作る・消す手順（worktree-flow）。セッション開始時に、マージ済み PR の worktree が残っていれば ~/.claude/hook-observe.log に記録する
 - herdr: Herdr のペインで Codex を動かす手順（codex-in-herdr）
