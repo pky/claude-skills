@@ -1,6 +1,6 @@
 ---
 name: ios-sim-check
-description: iOS シミュレータでの動作確認を、他の開発とぶつからないように空き台を借りて行う。「シミュレータで確認して」「シミュレータで見て」「sim で確認」と言われたら使う。scripts/sim-lease で空き台を取得・返却し、Mobile MCP の mobile_ ツール（e2e.config.ts のあるリポジトリでは e2e の MCP）で操作・スクリーンショット取得する。実機の確認には使わない。
+description: iOS シミュレータでの動作確認を、他の開発とぶつからないように空き台を借りて行う。「シミュレータで確認して」「シミュレータで見て」「sim で確認」と言われたら使う。UI を変える iOS の作業では、着手時と PR を作る前にも使い、変更前と変更後のスクリーンショットを PR に貼る。scripts/sim-lease で空き台を取得・返却し、Mobile MCP の mobile_ ツール（e2e.config.ts のあるリポジトリでは e2e の MCP）で操作・スクリーンショット取得する。実機の確認には使わない。
 ---
 
 # シミュレータ確認 (sim-lease + Mobile MCP)
@@ -113,6 +113,38 @@ xcrun simctl install <UDID> <DerivedData>/Build/Products/<構成名>-iphonesimul
 - 確認した画面ごとにスクリーンショットの内容を言葉で説明する
 - 期待どおりかどうかを明記し、崩れや不具合があれば座標と要素名を添える
 - スクリーンショットを見ずに「問題ない」と言わない。取得できなかった場合はそう書く
+
+## 7. UI を変えた PR に変更前と変更後を貼る
+
+画面の見た目や文言が変わる差分（View、storyboard、xib、Assets、Localizable など）で PR を作るときは、変更前と変更後を同じ台、同じ画面、同じデータで撮って PR 本文に貼る。
+gh には画像を上げる機能がないので、画像だけを入れた別ブランチ feature/<topic>-screenshots に push し、コミットの SHA で固定したリンクで貼る。PR のブランチには画像を入れない（マージで基点ブランチに画像が残り続けるため）。
+
+`<SHOTS>` は /private/tmp/claude-<uid>/pr-shots-<topic>、`<CLONE>` は /private/tmp/claude-<uid>/pr-shots-<topic>-repo と書く。tmp-clean で消せるよう、どちらも /private/tmp/claude-<uid> の直下に置く。画像の名前は `<画面名>-before.png` と `<画面名>-after.png` にし、画面名は英小文字とハイフンで、key や token などの語を入れない。
+
+1. 変更前を撮る: 実装に入る前（worktree を作った直後で、まだ基点のまま）に、3 で基点のアプリを入れ、4 の手順で確認する画面まで進めて `xcrun simctl io <UDID> screenshot <SHOTS>/<画面名>-before.png` で撮る（`<SHOTS>` が無ければ先に `mkdir -p <SHOTS>`）
+   - 撮り忘れたら `~/mac_home/hooks/wt-create feature/<topic>-before --base <基点> --scratch` で基点の worktree を作り、そこでビルドして撮る。撮り終えたら `~/mac_home/hooks/wt-remove-scratch feature/<topic>-before` で消す
+2. 変更後を撮る: 実装後に、変更前と同じ台、同じ画面、同じデータ、同じ向き、外観モード、文字サイズで `<画面名>-after.png` を撮る
+3. 両方の画像を見て、狙った変更が写っていて、ほかの崩れがないことを確かめ、6 の報告に含める
+4. 画像用ブランチに push する。作業ツリーと PR のブランチは触らず、使い捨ての clone でコミットする
+   1. 作業ツリーで `git remote get-url origin` と `gh repo view --json nameWithOwner` を実行して控える
+   2. `git clone --no-checkout <作業ツリーの絶対パス> <CLONE>`
+   3. `cd <CLONE>` だけを1回で打つ
+   4. `git remote set-url origin <控えた URL>`
+   5. 初回は `git switch --orphan feature/<topic>-screenshots`。撮り直しで既にブランチがあるときは `git fetch origin feature/<topic>-screenshots` のあと `git switch feature/<topic>-screenshots`
+   6. `cp <SHOTS>/*.png .` のあと `git add *.png`
+   7. `git commit -m "<topic> の変更前と変更後のスクリーンショット" -m "Verified: none"`
+   8. `git push -u origin feature/<topic>-screenshots`
+   9. `git rev-parse HEAD` で SHA を控え、作業ツリーへ `cd` だけを1回で打って戻る
+   10. `~/mac_home/hooks/tmp-clean <CLONE> <SHOTS>` で消す
+5. PR 本文（`--body-file` に渡すファイル）に、画面ごとに次の節を書く。`<owner>/<repo>` は控えた nameWithOwner
+
+   ```markdown
+   ### <画面名>（左が変更前、右が変更後）
+   <img src="https://github.com/<owner>/<repo>/raw/<SHA>/<画面名>-before.png" width="300"> <img src="https://github.com/<owner>/<repo>/raw/<SHA>/<画面名>-after.png" width="300">
+   ```
+
+6. PR を作ったあと、レビュー指摘の修正で画面が変わったら、変更後だけを `<SHOTS>` に撮り直して（無ければ先に `mkdir -p <SHOTS>`）4 をやり直し、新しい SHA に書き換えた本文を `gh pr edit <番号> --body-file <ファイル>` で反映する
+7. 画像用ブランチは PR をマージしたあとも残す。消すとリンクが切れる。ブランチ削除の push はしない
 
 ## 補足
 
