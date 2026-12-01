@@ -26,8 +26,14 @@ class UsageByRoleTests(unittest.TestCase):
         self.root.mkdir()
         self.prices = directory / "prices.json"
         self.prices.write_text(json.dumps({
-            OPUS: {"input": 6, "cache_write": 11, "cache_read": 2, "output": 17},
-            SONNET: {"input": 3, "cache_write": 5, "cache_read": 1, "output": 9},
+            OPUS: {
+                "input": 6, "cache_write_5m": 7, "cache_write_1h": 11,
+                "cache_read": 2, "output": 17,
+            },
+            SONNET: {
+                "input": 3, "cache_write_5m": 4, "cache_write_1h": 5,
+                "cache_read": 1, "output": 9,
+            },
         }), encoding="utf-8")
 
     def assistant(self, message_id, *, model=OPUS, timestamp=RECENT, **usage):
@@ -75,12 +81,49 @@ class UsageByRoleTests(unittest.TestCase):
         row, = self.extract()["rows"]
         self.assertEqual((row["messages"], row["input"], row["output"]), (2, 9, 3))
 
-    def test_deduplicates_message_ids_per_file(self):
-        for session in ("session-a", "session-b"):
-            self.write_log([self.assistant("msg-a", input_tokens=7)], session=session)
+    def test_deduplicates_fork_messages_and_attributes_them_to_main(self):
+        copied = self.assistant("msg-copied", input_tokens=7)
+        self.write_log([copied, self.assistant("msg-fork", input_tokens=3)], subagent=True)
+        self.write_log([copied])
 
-        row, = self.extract()["rows"]
-        self.assertEqual((row["messages"], row["input"]), (2, 14))
+        rows = self.extract()["rows"]
+        self.assertCountEqual(
+            [(row["role"], row["messages"], row["input"]) for row in rows],
+            [("main", 1, 7), ("subagent", 1, 3)],
+        )
+
+    def test_counts_each_message_without_a_string_id(self):
+        without_id = self.assistant(None, input_tokens=2)
+        del without_id["message"]["id"]
+        self.write_log([
+            without_id,
+            without_id,
+            self.assistant(123, input_tokens=3),
+            self.assistant(123, input_tokens=3),
+        ])
+
+        rows = self.extract()["rows"]
+        self.assertEqual([(row["messages"], row["input"]) for row in rows], [(4, 10)])
+
+    def test_invalid_usage_fields_count_as_zero_and_keep_processing(self):
+        for invalid in ("7", 2.5, True, None, -7):
+            with self.subTest(invalid=invalid):
+                self.write_log([
+                    self.assistant(
+                        "msg-invalid", input_tokens=invalid, cache_creation_input_tokens=invalid,
+                        cache_read_input_tokens=invalid, output_tokens=invalid,
+                    ),
+                    self.assistant(
+                        "msg-valid", input_tokens=2, cache_creation_input_tokens=3,
+                        cache_read_input_tokens=5, output_tokens=7,
+                    ),
+                ])
+                row, = self.extract()["rows"]
+                self.assertEqual(
+                    (row["messages"], row["input"], row["cache_write"],
+                     row["cache_read"], row["output"]),
+                    (2, 2, 3, 5, 7),
+                )
 
     def test_reads_subagent_role_from_sibling_metadata(self):
         self.write_log([self.assistant("msg-main", input_tokens=10)])
@@ -98,7 +141,7 @@ class UsageByRoleTests(unittest.TestCase):
     def test_subagent_role_defaults_when_metadata_is_missing_or_has_no_agent_type(self):
         for session, has_metadata in (("session-a", False), ("session-b", True)):
             path = self.write_log(
-                [self.assistant("msg-agent", output_tokens=4)], session=session, subagent=True,
+                [self.assistant(f"msg-{session}", output_tokens=4)], session=session, subagent=True,
             )
             if has_metadata:
                 path.with_suffix(".meta.json").write_text("{}", encoding="utf-8")
@@ -144,6 +187,37 @@ class UsageByRoleTests(unittest.TestCase):
         row, = self.extract()["rows"]
         self.assertEqual((row["model"], row["messages"], row["input"]), (OPUS, 1, 5))
 
+    def test_cache_write_bills_each_ttl_and_combines_token_counts(self):
+        breakdown = {
+            "ephemeral_5m_input_tokens": 200_000,
+            "ephemeral_1h_input_tokens": 100_000,
+        }
+        for aggregate in ({}, {"cache_creation_input_tokens": 300_000}):
+            with self.subTest(aggregate=aggregate):
+                self.write_log([
+                    self.assistant("msg-a", cache_creation=breakdown, **aggregate),
+                ])
+                row, = self.extract()["rows"]
+                self.assertEqual(row["cache_write"], 300_000)
+                self.assertAlmostEqual(row["cost_usd"], 2.5)
+
+    def test_cache_write_without_breakdown_uses_one_hour_price(self):
+        self.write_log([self.assistant("msg-a", cache_creation_input_tokens=200_000)])
+
+        row, = self.extract()["rows"]
+        self.assertEqual(row["cache_write"], 200_000)
+        self.assertAlmostEqual(row["cost_usd"], 2.2)
+
+    def test_legacy_cache_write_price_exits_two_and_names_missing_key(self):
+        self.prices.write_text(json.dumps({
+            OPUS: {"input": 6, "cache_write": 11, "cache_read": 2, "output": 17},
+        }), encoding="utf-8")
+        self.write_log([self.assistant("msg-a", cache_creation_input_tokens=200_000)])
+
+        result = self.run_cli()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertRegex(result.stderr + result.stdout, r"\bcache_write_(?:5m|1h)\b")
+
     def test_unknown_model_keeps_usage_and_warns_once(self):
         self.write_log([self.assistant("msg-a", model=UNKNOWN_MODEL, input_tokens=12)])
         self.write_log(
@@ -162,6 +236,32 @@ class UsageByRoleTests(unittest.TestCase):
         self.assertEqual(
             sum(UNKNOWN_MODEL in line for line in result.stderr.splitlines()), 1, result.stderr,
         )
+
+    def test_totals_exclude_unknown_price_rows_and_report_their_count(self):
+        self.write_log([self.assistant("msg-known", input_tokens=1_000_000)])
+        self.write_log(
+            [self.assistant("msg-unknown-a", model=UNKNOWN_MODEL, input_tokens=1)],
+            subagent=True,
+        )
+        path = self.write_log(
+            [self.assistant("msg-unknown-b", model=UNKNOWN_MODEL, input_tokens=2)],
+            session="session-b", subagent=True,
+        )
+        path.with_suffix(".meta.json").write_text(
+            json.dumps({"agentType": "fresh-reviewer"}), encoding="utf-8",
+        )
+
+        args = ("--what-if", f"main={SONNET}")
+        result = self.extract(*args)
+        self.assertEqual(result["total_cost_usd"], 6.0)
+        self.assertEqual(result["unknown_rows"], 2)
+        self.assertEqual(result["what_if"]["total_cost_usd"], 3.0)
+
+        table = self.run_cli(*args, json_output=False)
+        self.assertEqual(table.returncode, 0, table.stderr)
+        lines = table.stdout.splitlines()
+        self.assertIn("Total cost_usd: 6.000000 (unknown price: 2 rows excluded)", lines)
+        self.assertIn("New total cost_usd: 3.000000 (unknown price: 2 rows excluded)", lines)
 
     def test_what_if_uses_same_token_counts_and_only_changes_requested_role(self):
         self.write_log([self.assistant(
@@ -183,13 +283,32 @@ class UsageByRoleTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn(UNKNOWN_MODEL, result.stderr + result.stdout)
 
+    def test_what_if_without_rows_in_period_exits_two_and_lists_existing_roles(self):
+        self.write_log([self.assistant("msg-a", input_tokens=7)])
+        self.write_log([self.assistant("msg-b", input_tokens=3)], subagent=True)
+        path = self.write_log(
+            [self.assistant("msg-earlier", timestamp="2026-11-01T12:00:00Z", input_tokens=5)],
+            session="session-b", subagent=True,
+        )
+        path.with_suffix(".meta.json").write_text(
+            json.dumps({"agentType": "fresh-reviewer"}), encoding="utf-8",
+        )
+
+        result = self.run_cli("--what-if", f"fresh-reviewer={SONNET}")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        diagnostic = result.stderr + result.stdout
+        for role in ("main", "subagent"):
+            with self.subTest(role=role):
+                self.assertRegex(diagnostic, rf"\b{role}\b")
+
     def test_json_output_has_contract_keys_and_costs(self):
         self.write_log([self.assistant(
             "msg-a", input_tokens=110_000, cache_creation_input_tokens=230_000,
             cache_read_input_tokens=370_000, output_tokens=410_000,
         )])
         result = self.extract()
-        self.assertEqual(set(result), {"rows", "total_cost_usd", "what_if"})
+        self.assertEqual(set(result), {"rows", "total_cost_usd", "unknown_rows", "what_if"})
+        self.assertEqual(result["unknown_rows"], 0)
         row, = result["rows"]
         self.assertEqual(set(row), {
             "role", "model", "messages", "input", "cache_write", "cache_read", "output", "cost_usd",
