@@ -12,11 +12,15 @@ import sys
 
 TOKEN_FIELDS = {
     "input": "input_tokens",
-    "cache_write": "cache_creation_input_tokens",
     "cache_read": "cache_read_input_tokens",
     "output": "output_tokens",
 }
-TABLE_FIELDS = ("role", "model", "messages", *TOKEN_FIELDS, "cost_usd")
+CACHE_WRITE_FIELDS = {
+    "cache_write_5m": "ephemeral_5m_input_tokens",
+    "cache_write_1h": "ephemeral_1h_input_tokens",
+}
+PRICE_FIELDS = ("input", *CACHE_WRITE_FIELDS, "cache_read", "output")
+TABLE_FIELDS = ("role", "model", "messages", "input", "cache_write", "cache_read", "output", "cost_usd")
 
 
 def parse_time(value):
@@ -29,7 +33,7 @@ def load_prices(path):
     if not isinstance(prices, dict):
         raise ValueError("料金表にはモデルごとの単価を JSON オブジェクトで指定してください")
     for model, rates in prices.items():
-        for field in TOKEN_FIELDS:
+        for field in PRICE_FIELDS:
             rate = rates.get(field) if isinstance(rates, dict) else None
             if type(rate) not in (int, float) or not math.isfinite(rate) or rate < 0:
                 raise ValueError(f"料金表の {model} の {field} には有限の非負数が必要です")
@@ -46,16 +50,14 @@ def subagent_role(path):
 
 
 def transcripts(root):
-    for project in root.iterdir():
-        if project.is_dir():
-            for path in project.glob("*.jsonl"):
-                yield path, "main"
-            for path in project.glob("*/subagents/agent-*.jsonl"):
-                yield path, subagent_role(path)
+    projects = [project for project in root.iterdir() if project.is_dir()]
+    for path in sorted(path for project in projects for path in project.glob("*.jsonl")):
+        yield path, "main"
+    for path in sorted(path for project in projects for path in project.glob("*/subagents/agent-*.jsonl")):
+        yield path, subagent_role(path)
 
 
-def messages(path, since, until):
-    seen = set()
+def messages(path, since, until, seen):
     with path.open("rb") as stream:
         for line in stream:
             try:
@@ -69,38 +71,61 @@ def messages(path, since, until):
                 continue
             model = message.get("model")
             message_id = message.get("id")
-            if not isinstance(model, str) or model == "<synthetic>" or not isinstance(message_id, str):
+            if not isinstance(model, str) or model == "<synthetic>":
+                continue
+            has_id = isinstance(message_id, str)
+            if has_id and message_id in seen:
                 continue
             timestamp = record.get("timestamp")
-            if message_id in seen or not isinstance(timestamp, str):
+            if not isinstance(timestamp, str):
                 continue
             try:
                 timestamp = parse_time(timestamp)
             except ValueError:
                 continue
-            # 期間外の初出も覚え、後続のブロックを重複して数えない。
-            seen.add(message_id)
+            if has_id:
+                # 期間外の初出も覚え、後続のブロックを重複して数えない。
+                seen.add(message_id)
             if since <= timestamp < until:
                 yield model, message["usage"]
 
 
+def token_count(value):
+    return value if type(value) is int and value >= 0 else 0
+
+
 def cost(row, rates):
-    return sum(row[field] * rates[field] for field in TOKEN_FIELDS) / 1_000_000
+    return sum(row[field] * rates[field] for field in PRICE_FIELDS) / 1_000_000
 
 
 def total_cost(rows):
-    costs = [row["cost_usd"] for row in rows]
-    return None if None in costs else sum(costs)
+    total = 0
+    unknown_rows = 0
+    for row in rows:
+        if row["cost_usd"] is None:
+            unknown_rows += 1
+        else:
+            total += row["cost_usd"]
+    return total, unknown_rows
 
 
 def summarize(root, since, until, prices, changes):
-    rows_by_role_model = defaultdict(lambda: dict.fromkeys(("messages", *TOKEN_FIELDS), 0))
+    rows_by_role_model = defaultdict(lambda: dict.fromkeys(("messages", *PRICE_FIELDS), 0))
+    seen = set()
     for path, role in transcripts(root):
-        for model, usage in messages(path, since, until):
+        for model, usage in messages(path, since, until, seen):
             row = rows_by_role_model[role, model]
             row["messages"] += 1
             for field, source in TOKEN_FIELDS.items():
-                row[field] += usage.get(source) or 0
+                row[field] += token_count(usage.get(source))
+            cache_creation = usage.get("cache_creation")
+            if isinstance(cache_creation, dict) and any(
+                source in cache_creation for source in CACHE_WRITE_FIELDS.values()
+            ):
+                for field, source in CACHE_WRITE_FIELDS.items():
+                    row[field] += token_count(cache_creation.get(source))
+            else:
+                row["cache_write_1h"] += token_count(usage.get("cache_creation_input_tokens"))
 
     rows_by_role = defaultdict(list)
     unknown = set()
@@ -120,8 +145,12 @@ def summarize(root, since, until, prices, changes):
     scenarios = []
     replacement_costs = {}
     for role, model in changes:
+        if role not in rows_by_role:
+            available_roles = ", ".join(sorted(rows_by_role)) or "なし"
+            raise ValueError(f"--what-if のロール {role} は集計期間にありません（集計対象: {available_roles}）")
         role_rows = rows_by_role[role]
-        current = total_cost(role_rows)
+        known_current, unknown_role_rows = total_cost(role_rows)
+        current = None if unknown_role_rows else known_current
         estimated = sum(cost(row, prices[model]) for row in role_rows)
         scenarios.append(dict(
             role=role, model=model, current_cost_usd=current, cost_usd=estimated,
@@ -130,16 +159,31 @@ def summarize(root, since, until, prices, changes):
         # 同じロールを再指定した場合、全体の試算には最後の指定を使う。
         replacement_costs[role] = estimated
 
-    unchanged_cost = total_cost(row for row in rows if row["role"] not in replacement_costs)
-    new_total = None if unchanged_cost is None else unchanged_cost + sum(replacement_costs.values())
+    current_total, unknown_rows = total_cost(rows)
+    unchanged_cost, unknown_unchanged_rows = total_cost(
+        row for row in rows if row["role"] not in replacement_costs
+    )
+    new_total = unchanged_cost + sum(replacement_costs.values())
+    for row in rows:
+        row["cache_write"] = row.pop("cache_write_5m") + row.pop("cache_write_1h")
     return dict(
-        rows=rows, total_cost_usd=total_cost(rows),
-        what_if=dict(scenarios=scenarios, total_cost_usd=new_total) if scenarios else None,
+        rows=rows, total_cost_usd=current_total, unknown_rows=unknown_rows,
+        what_if=dict(
+            scenarios=scenarios, total_cost_usd=new_total, unknown_rows=unknown_unchanged_rows,
+        ) if scenarios else None,
     )
 
 
 def format_cost(amount):
     return "unknown" if amount is None else f"{amount:.6f}"
+
+
+def format_total(result):
+    total = format_cost(result["total_cost_usd"])
+    unknown_rows = result["unknown_rows"]
+    if unknown_rows:
+        total += f" (unknown price: {unknown_rows} rows excluded)"
+    return total
 
 
 def print_table(result):
@@ -154,7 +198,7 @@ def print_table(result):
             role.ljust(widths[0]), model.ljust(widths[1]),
             *(value.rjust(width) for value, width in zip(numbers, widths[2:])),
         ]))
-    print(f"Total cost_usd: {format_cost(result['total_cost_usd'])}")
+    print(f"Total cost_usd: {format_total(result)}")
 
     what_if = result["what_if"]
     if what_if is not None:
@@ -165,7 +209,7 @@ def print_table(result):
                 f"estimated {format_cost(scenario['cost_usd'])}, "
                 f"savings {format_cost(scenario['savings_usd'])}"
             )
-        print(f"New total cost_usd: {format_cost(what_if['total_cost_usd'])}")
+        print(f"New total cost_usd: {format_total(what_if)}")
 
 
 def main():
