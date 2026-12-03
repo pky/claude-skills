@@ -5,6 +5,7 @@ import argparse
 from bisect import bisect_right
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import re
 from statistics import median
@@ -76,6 +77,23 @@ def token_count(value):
     return value if type(value) is int and value >= 0 else 0
 
 
+def select_root(candidates):
+    """一覧できる最初のルートを選び、すべて未作成なら空集計にする。"""
+    errors = []
+    for root in candidates:
+        try:
+            # glob は一覧時の権限エラーを隠すため、先に確認する。
+            with os.scandir(root) as entries:
+                next(entries, None)
+        except OSError as error:
+            errors.append(error)
+        else:
+            return root
+    if any(not isinstance(error, FileNotFoundError) for error in errors):
+        raise OSError("対象のルートを一覧できません。" + " / ".join(map(str, errors)))
+    return None
+
+
 def records(path):
     """読み取れる JSON オブジェクトを順に返す。"""
     with path.open("rb") as stream:
@@ -131,7 +149,8 @@ class Distribution:
 def summarize_claude(root, since, until):
     dist = Distribution()
     seen = set()
-    for path in sorted(root.glob("*/*.jsonl")):
+    paths = sorted(root.glob("*/*.jsonl")) if root is not None else ()
+    for path in paths:
         if not path.is_file():
             continue
         requests = 0
@@ -234,7 +253,8 @@ def summarize_codex(root, since, until):
         role: dict(role=role, sessions=0, tokens=0, uncached_input_tokens=0, output_tokens=0)
         for role in ROLES
     }
-    for path in root.rglob("*.jsonl"):
+    paths = root.rglob("*.jsonl") if root is not None else ()
+    for path in paths:
         if path.is_file():
             summarize_codex_session(path, since, until, dist, roles)
     return list(roles.values()), dist.as_dict()
@@ -245,7 +265,7 @@ def main():
     parser.add_argument("--days", type=int, default=7, help="集計の対象日数（既定は 7 日）")
     parser.add_argument("--since", help="集計の開始時刻（ISO 8601）")
     parser.add_argument("--until", help="集計の終了時刻（ISO 8601）")
-    parser.add_argument("--claude-root", type=Path, default="~/.claude/projects")
+    parser.add_argument("--claude-root", type=Path)
     parser.add_argument("--codex-root", type=Path, default="~/.codex/sessions")
     args = parser.parse_args()
 
@@ -257,8 +277,18 @@ def main():
         parser.error("--since、--until には ISO 8601 の時刻、--days には扱える範囲の日数を指定してください")
 
     try:
-        claude = summarize_claude(args.claude_root.expanduser(), since, until)
-        roles, codex = summarize_codex(args.codex_root.expanduser(), since, until)
+        if args.claude_root is None:
+            user_directory = Path.home()
+            claude_candidates = [
+                user_directory / ".claude/projects",
+                user_directory / "mac_home/.claude/projects",
+            ]
+        else:
+            claude_candidates = [args.claude_root.expanduser()]
+        claude_root = select_root(claude_candidates)
+        codex_root = select_root([args.codex_root.expanduser()])
+        claude = summarize_claude(claude_root, since, until)
+        roles, codex = summarize_codex(codex_root, since, until)
     except OSError as error:
         parser.error(f"会話記録を読み込めません（{error}）")
     print(json.dumps(dict(

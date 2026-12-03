@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -204,6 +205,26 @@ class ContextStatsTests(unittest.TestCase):
             request(100, 100, timestamp="invalid"),
         ])
         self.assertEqual(self.extract(), expected)
+
+    def test_unreadable_roots_fail_with_an_error(self):
+        if os.geteuid() == 0:
+            self.skipTest("root 権限では読み取りを禁止したディレクトリも一覧できる")
+        blocked = self.claude.parent / "unreadable"
+        blocked.mkdir()
+        self.addCleanup(blocked.chmod, 0o700)
+        blocked.chmod(0o000)
+
+        for claude_root, codex_root in ((blocked, self.codex), (self.claude, blocked)):
+            with self.subTest(claude_root=claude_root.name, codex_root=codex_root.name):
+                result = subprocess.run(
+                    ["python3", "-I", str(SCRIPT), "--claude-root", str(claude_root),
+                     "--codex-root", str(codex_root), "--since", SINCE, "--until", UNTIL],
+                    capture_output=True, text=True, encoding="utf-8", check=False,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("会話記録", result.stderr)
+                self.assertIn(str(blocked), result.stderr)
+                self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":
