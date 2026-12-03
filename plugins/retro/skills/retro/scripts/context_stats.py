@@ -4,6 +4,7 @@
 import argparse
 from bisect import bisect_right
 from datetime import datetime, timedelta, timezone
+import errno
 import json
 import os
 from pathlib import Path
@@ -96,7 +97,6 @@ def select_root(candidates):
     errors = []
     for root in candidates:
         try:
-            # glob は一覧時の権限エラーを隠すため、先に確認する。
             with os.scandir(root) as entries:
                 next(entries, None)
         except OSError as error:
@@ -106,6 +106,39 @@ def select_root(candidates):
     if any(not isinstance(error, FileNotFoundError) for error in errors):
         raise OSError("対象のルートを一覧できません。" + " / ".join(map(str, errors)))
     return None
+
+
+def check_entry_type(check, **kwargs):
+    """リンクの循環や参照先の欠落を種類の不一致として扱う。"""
+    try:
+        return check(**kwargs)
+    except OSError as error:
+        if isinstance(error, FileNotFoundError) or error.errno in (errno.ELOOP, errno.ENOTDIR):
+            return False
+        raise
+
+
+def session_paths(root, *, project_layout=False):
+    """Claude はプロジェクト直下、Codex は全階層から記録を集める。"""
+    if root is None:
+        return ()
+    paths = []
+    pending = [(root, True)]
+    while pending:
+        directory, is_root = pending.pop()
+        read_logs = not project_layout or not is_root
+        descend = not project_layout or is_root
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    matches_log_name = read_logs and os.path.normcase(entry.name).endswith(".jsonl")
+                    if matches_log_name and check_entry_type(entry.is_file):
+                        paths.append(Path(entry.path))
+                    elif descend and check_entry_type(entry.is_dir, follow_symlinks=project_layout):
+                        pending.append((entry.path, False))
+        except FileNotFoundError:
+            continue
+    return sorted(paths)
 
 
 def records(path):
@@ -163,10 +196,7 @@ class Distribution:
 def summarize_claude(root, since, until):
     dist = Distribution()
     seen = set()
-    paths = sorted(root.glob("*/*.jsonl")) if root is not None else ()
-    for path in paths:
-        if not path.is_file():
-            continue
+    for path in session_paths(root, project_layout=True):
         requests = 0
         for record in records(path):
             kind = record.get("type")
@@ -268,10 +298,8 @@ def summarize_codex(root, since, until):
         role: dict(role=role, sessions=0, tokens=0, uncached_input_tokens=0, output_tokens=0)
         for role in ROLES
     }
-    paths = root.rglob("*.jsonl") if root is not None else ()
-    for path in paths:
-        if path.is_file():
-            summarize_codex_session(path, since, until, dist, roles)
+    for path in session_paths(root):
+        summarize_codex_session(path, since, until, dist, roles)
     return list(roles.values()), dist.as_dict()
 
 

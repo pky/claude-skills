@@ -252,6 +252,66 @@ class ContextStatsTests(unittest.TestCase):
                 self.assertIn(str(blocked), result.stderr)
                 self.assertEqual(result.stdout, "")
 
+    def test_unreadable_subdirectories_fail_with_an_error(self):
+        for blocked in (self.claude / "project-a", self.codex / "2026/11/15"):
+            with self.subTest(blocked=blocked):
+                self.write_log(blocked / "session.jsonl", [])
+                invocation = [str(SCRIPT)]
+                if os.geteuid() == 0:
+                    # root では chmod による拒否が起きないため、一覧時のエラーを再現する。
+                    invocation = ["-c", """
+import errno
+import os
+import runpy
+import sys
+
+script, blocked, *args = sys.argv[1:]
+scandir = os.scandir
+
+def restricted_scandir(path):
+    if os.fspath(path) == blocked:
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), blocked)
+    return scandir(path)
+
+os.scandir = restricted_scandir
+sys.argv = [script, *args]
+runpy.run_path(script, run_name="__main__")
+""", str(SCRIPT), str(blocked)]
+                blocked.chmod(0o000)
+                try:
+                    result = subprocess.run(
+                        ["python3", "-I", *invocation, "--claude-root", str(self.claude),
+                         "--codex-root", str(self.codex), "--since", SINCE, "--until", UNTIL],
+                        capture_output=True, text=True, encoding="utf-8", check=False,
+                    )
+                finally:
+                    blocked.chmod(0o700)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("会話記録", result.stderr)
+                self.assertIn(str(blocked), result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_circular_symlinks_are_skipped(self):
+        claude_project = self.claude / "project-a"
+        codex_day = self.codex / "2026/11/15"
+        self.write_log(claude_project / "valid.jsonl", [assistant("valid", input_tokens=100)])
+        self.write_log(codex_day / "valid.jsonl", [request(200, 200)])
+
+        for path, is_directory in (
+            (self.claude / "loopd", True),
+            (claude_project / "loop.jsonl", False),
+            (codex_day / "loop.jsonl", False),
+        ):
+            with self.subTest(path=path):
+                path.symlink_to(path.name, target_is_directory=is_directory)
+                try:
+                    result = self.extract()["context"]
+                finally:
+                    path.unlink()
+                self.assertEqual(result["claude_main"]["requests"], 1)
+                self.assertEqual(result["codex"]["requests"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
