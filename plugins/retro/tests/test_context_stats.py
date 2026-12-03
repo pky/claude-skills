@@ -75,6 +75,30 @@ class ContextStatsTests(unittest.TestCase):
             ("", "Read `plans/overview.md`, `plans/impl2.md`, then `plans/test.md`.",
              "implementation"),
             ("", "HEAD is abc123 (RED).", "other"),
+            ("", "The test writer already added tests. You are the worker; make them green. "
+             "Read /x/impl-task.md", "implementation"),
+            ("", "Do not ask the reviewer; implement foo", "implementation"),
+            ("", "Role: worker (implementation only).", "implementation"),
+            ("", "You are the test author: write RED tests only", "test"),
+            ("", "TESTS ONLY. Read /x/impl.md.", "test"),
+            ("", "あなたはPKPane(macOS用ファイラ)の実装者。", "implementation"),
+            ("", "You're the implementer. あなたはレビュアー。", "implementation"),
+            ("", "You are the worker。 Ask the test author.", "other"),
+            ("", "Role:\nreviewer. Implement foo.", "implementation"),
+            ("", "あなたは作業者。テスト作成者に聞いてください。", "other"),
+            ("", "Role:" + " " * 60 + "reviewer. Implement foo.", "review"),
+            ("", "Role:" + " " * 61 + "reviewer. Implement foo.", "implementation"),
+            ("", "あなたは" + " " * 80 + "テスト作成者。", "test"),
+            ("", "あなたは" + " " * 81 + "テスト作成者。", "other"),
+            ("", "Fix the review feedback in PR 3", "implementation"),
+            ("/root/fix_review_comments", "", "implementation"),
+            ("/root/pr5_review_fixes", "", "implementation"),
+            ("/root/reviewer-fix2", "", "implementation"),
+            ("", "Read /x/review-fix.md and implement", "implementation"),
+            ("", "Address the review comments", "implementation"),
+            ("", "レビュー指摘に対応してください", "implementation"),
+            ("", "Please fix the issue found in the review.", "implementation"),
+            ("", "Please review the prefix.", "review"),
         )
         for agent_path, instruction, expected in cases:
             with self.subTest(agent_path=agent_path, instruction=instruction):
@@ -93,8 +117,8 @@ class ContextStatsTests(unittest.TestCase):
             request(100_000, 9, output_tokens=7, cached_input_tokens=110_000, total_tokens="bad"),
             request(400_000, 8, timestamp=UNTIL),
             dict(type="compacted", timestamp=SINCE),
-            event("context_compacted"),
-            event("compacted", timestamp=UNTIL),
+            event("context_compacted", timestamp=SINCE),
+            dict(type="compacted", timestamp=UNTIL),
         ])
         self.write_log(self.codex / "review.jsonl", [
             dict(type="session_meta", payload=dict(source=dict(subagent=dict(
@@ -121,7 +145,7 @@ class ContextStatsTests(unittest.TestCase):
             dict(role="other", sessions=0, tokens=0, uncached_input_tokens=0, output_tokens=0),
         ])
         self.assertEqual(result["context"]["codex"], dict(
-            sessions=2, requests=3, tokens=350_028, compactions=3,
+            sessions=2, requests=3, tokens=350_028, compactions=1,
             max_context=200_000, median_requests_per_session=1.5,
             buckets=[
                 dict(range="0-50k", requests=0, tokens=0),

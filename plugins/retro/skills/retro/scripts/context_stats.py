@@ -13,11 +13,18 @@ from statistics import median
 
 ROLES = ("test", "implementation", "review", "other")
 ROLE_DECLARATION = re.compile(
-    r"(?P<test>test writer|test author|tests only|テスト作成担当|テスト作成者)"
-    r"|(?P<implementation>implementer|implementation only|実装担当|実装者)"
-    r"|(?P<review>reviewer|レビュアー|レビュー担当)",
-    re.IGNORECASE,
+    r"\b(?:role:|you are\b|you're\b)[^.。\r\n]{0,60}?\b(test writer|test author|implementer|reviewer)\b"
+    r"|あなたは[^。\r\n]{0,80}?(テスト作成担当|テスト作成者|実装担当|実装者|レビュアー|レビュー担当)"
+    r"|\b(tests only|implementation only)\b",
+    re.IGNORECASE | re.ASCII,
 )
+ROLE_BY_DECLARATION = {
+    "test writer": "test", "test author": "test", "tests only": "test",
+    "テスト作成担当": "test", "テスト作成者": "test",
+    "implementer": "implementation", "implementation only": "implementation",
+    "実装担当": "implementation", "実装者": "implementation",
+    "reviewer": "review", "レビュアー": "review", "レビュー担当": "review",
+}
 MARKDOWN_PATH = re.compile(r"[\w./~-]+\.md\b(?![/.-]\w)", re.IGNORECASE)
 ROLE_PARTS = (
     ("review", {"review", "reviewer", "audit"}),
@@ -40,6 +47,10 @@ def parse_time(value):
 def role_in_name(name):
     """名前の各語からロールを判定する。"""
     parts = {re.sub(r"[0-9]+$", "", part) for part in re.split(r"[_-]", name.lower())}
+    if "fixes" in parts:
+        parts.add("fix")
+    if "fix" in parts and parts & {"review", "reviewer"}:
+        return "implementation"
     for role, keywords in ROLE_PARTS:
         if parts & keywords:
             return role
@@ -52,7 +63,8 @@ def role_of(agent_path: str, text: str) -> str:
         return "review"
     declaration = ROLE_DECLARATION.search(text)
     if declaration:
-        return declaration.lastgroup
+        english, japanese, directive = declaration.groups()
+        return ROLE_BY_DECLARATION[(english or japanese or directive).lower()]
     role = role_in_name(agent_path.rstrip("/").rsplit("/", 1)[-1])
     if role:
         return role
@@ -62,10 +74,12 @@ def role_of(agent_path: str, text: str) -> str:
         if role:
             return role
     text = text.lower()
+    if re.search(r"\bfix\b", text) or any(keyword in text for keyword in (
+        "implement", "を実装", "review feedback", "review comments", "レビュー指摘",
+    )):
+        return "implementation"
     if "review" in text or "レビュー" in text:
         return "review"
-    if "implement" in text or "を実装" in text:
-        return "implementation"
     return "other"
 
 
@@ -206,7 +220,8 @@ def summarize_codex_session(path, since, until, dist, roles):
         if event == "user_message" and instruction is None:
             message = payload.get("message")
             instruction = message if isinstance(message, str) else ""
-        if kind == "compacted" or event in ("context_compacted", "compacted"):
+        # 同じ圧縮の通知イベントが併記されるため、圧縮の本体だけを数える。
+        if kind == "compacted":
             timestamp = record_time(record)
             if timestamp is not None and since <= timestamp < until:
                 dist.compactions += 1
