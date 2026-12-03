@@ -12,6 +12,7 @@ description: Claude Code の会話記録（jsonl）を読み、止められた�
 - `gh search prs --author=@me --merged --created ">=<日付>" --json url,closedAt --limit 200` を実行する。日単位の検索で集計期間の境界にある PR も拾うため、`<日付>` には今日から（日数 + 1）日を引いた日付を YYYY-MM-DD で入れる。検索が成功したときだけ Write で出力をセッションの scratchpad に merged.json として保存する。失敗した場合は次へ進み、報告に「自律 merge 率は取れなかった」と1行書く
 - この skill の Base directory にある scripts/retro_extract.py を `python3 -I <Base directory>/scripts/retro_extract.py --days <日数> --merged <merged.json>` で実行し、出力をセッションの scratchpad に retro.json として保存する。`--merged` は今回の検索で merged.json を保存できた場合だけ付ける
 - 終了コードが 0 でなければ、標準エラーをそのまま報告して終える
+- 同じ場所の scripts/context_stats.py を `python3 -I <Base directory>/scripts/context_stats.py --days <日数>` で実行し、出力を scratchpad に context.json として保存する。終了コードが 0 でなければ次へ進み、報告に「token の集計は取れなかった」と1行書く
 
 ## 2. 照合
 
@@ -45,6 +46,8 @@ retro.json の次の項目を読む。
 守られなかった指示 <件数>  <代表例1行>
 足りない指示    <件数>  <代表例1行>
 自律 merge 率   <自律>/<merge 済み>  <修正・追加依頼の代表例1行>
+Codex の token  テスト作成 <M> / 実装 <M> / レビュー <M> / その他 <M>
+大きい文脈の割合 統括 10万以上 <%> 20万以上 <%> / Codex 10万以上 <%> 20万以上 <%>
 
 → 直す先の案（最大3つ。1行に1つ、変える場所と中身）
 ```
@@ -52,6 +55,7 @@ retro.json の次の項目を読む。
 - 2回以上起きたものは、指示を足すより hook や検査スクリプトで止める案にする
 - 許可の追加で済むものは、自分で案を書かず `/fewer-permission-prompts` を勧める
 - ~/Documents/retro/ にある前回の報告の自律 merge 率と今回の値を並べて書き、前回から足したルールや hook の採否の根拠にする
+- Codex の token は context.json の codex_roles の tokens を 100 万単位で書く。大きい文脈の割合は context の claude_main（統括の会話）と codex の over_100k_token_share と over_200k_token_share で、要求1回の文脈が10万・20万 token 以上だった要求が使った token の割合を示す。null は「なし」と書く。どちらも前回の報告の値と並べ、テストの書き方や会話の区切り方のルールが効いたかの根拠にする
 - 全文（各グループの例、照合したルールの場所、判断の理由）は ~/Documents/retro/YYYY-MM-DD-HHMM.md に保存し、報告の最後にパスを書く
 
 ## やらないこと
