@@ -1,5 +1,5 @@
 {
-  "description": "~/.claude のリンクを使う操作を止め、発言ごとに返答を短くする決まりを渡す",
+  "description": "~/.claude のリンクを使う操作を止め、発言ごとに返答を短くする決まりを渡す。長い返答や進行の可否を尋ねて終わる返答を記録する",
   "hooks": {
     "PreToolUse": [
       {
@@ -21,6 +21,18 @@
             "type": "command",
             "command": "cat",
             "args": ["${CLAUDE_PLUGIN_ROOT}/context/reply-short.md"],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/reply-observe.py"],
             "timeout": 10
           }
         ]
