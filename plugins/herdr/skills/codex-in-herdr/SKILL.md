@@ -17,4 +17,4 @@ Herdr の中では Codex を Herdr のペインで動かす。サイドバーで
 - `codex review` は Herdr に Codex として認識されないので、`herdr agent wait` では待てない（agent_not_found のまま）。出力をファイルに向け、最後に終了コードの行を書かせて起動する: `herdr pane run <pane_id> "~/mac_home/hooks/codex-sol review --base <基点> > <出力ファイル> 2>&1; echo REVIEW_EXIT=\$? >> <出力ファイル>"`。待つ側は、`REVIEW_EXIT=` の行が出るまで grep を繰り返すスクリプトを scratchpad に置き、バックグラウンドで動かす。この行は正常に終わっても異常に終わっても出る。pgrep のプロセス名や、出力の途中の文言（tokens used など）では待たない。どちらも終わりと一致せず、待ちが止まらなかったり早く切れたりする。`--base` と指示文は一緒に渡せない
 - 同じ作業への追加指示（レビュー指摘の修正など）は、起動中の Codex に `herdr agent prompt <pane_id> "<短い英語のプロンプト>" --wait --until working --timeout 30000` で送る
 - テスト作成と実装は別セッションにする。同じペインを使い回すときは `herdr pane send-text <pane_id> "/quit"` と `herdr pane send-keys <pane_id> enter` で前の Codex を閉じてから起動し直す
-- 作業が終わったら、結果を `herdr pane read` で読み、コミットまで済んだことを確かめてから `herdr pane close <pane_id>` でペインを閉じる。閉じると画面の履歴も消えるので、読む前には閉じない
+- 作業が終わったら、結果を `herdr pane read` で読み、Claude が差分を確かめてコミットしてから `herdr pane close <pane_id>` でペインを閉じる。閉じると画面の履歴も消えるので、読む前には閉じない
