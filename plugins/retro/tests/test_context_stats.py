@@ -86,6 +86,8 @@ class ContextStatsTests(unittest.TestCase):
             ("", "You are the worker。 Ask the test author.", "other"),
             ("", "Role:\nreviewer. Implement foo.", "implementation"),
             ("", "あなたは作業者。テスト作成者に聞いてください。", "other"),
+            ("", "You are the worker; the reviewer will check later. Implement x", "implementation"),
+            ("", "あなたは作業者；レビュアーが後で見ます。この機能を実装してください", "implementation"),
             ("", "Role:" + " " * 60 + "reviewer. Implement foo.", "review"),
             ("", "Role:" + " " * 61 + "reviewer. Implement foo.", "implementation"),
             ("", "あなたは" + " " * 80 + "テスト作成者。", "test"),

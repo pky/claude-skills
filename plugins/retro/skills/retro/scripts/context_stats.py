@@ -13,8 +13,8 @@ from statistics import median
 
 ROLES = ("test", "implementation", "review", "other")
 ROLE_DECLARATION = re.compile(
-    r"\b(?:role:|you are\b|you're\b)[^.。\r\n]{0,60}?\b(test writer|test author|implementer|reviewer)\b"
-    r"|あなたは[^。\r\n]{0,80}?(テスト作成担当|テスト作成者|実装担当|実装者|レビュアー|レビュー担当)"
+    r"\b(?:role:|you are\b|you're\b)[^.。;；\r\n]{0,60}?\b(test writer|test author|implementer|reviewer)\b"
+    r"|あなたは[^.。;；\r\n]{0,80}?(テスト作成担当|テスト作成者|実装担当|実装者|レビュアー|レビュー担当)"
     r"|\b(tests only|implementation only)\b",
     re.IGNORECASE | re.ASCII,
 )
