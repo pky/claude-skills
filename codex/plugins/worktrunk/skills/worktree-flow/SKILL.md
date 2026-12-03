@@ -14,7 +14,7 @@ description: Worktrunkで必要な作業分離、設定・非公開資料の引�
 - `.worktreeinclude` があれば内容を読み、`wt step copy-ignored --from <source> --to <target> --require-include --dry-run` で対象を確認する。必要な対象だけで、既存先を上書きしないと確認してから同じ指定で `--dry-run` を外す。
 - `.worktreeinclude` がなければ必要なファイルを個別に確認する。無差別なcopy-ignored、`--force`、既存先の上書きはしない。秘密値を表示しない。
 - 依存関係はworktreeごとに準備する。別worktreeの `node_modules` 等を丸ごと共有するsymlinkは作らない。パッケージ管理ツール内部の正規のsymlinkは対象外とする。
-- 開始元と担当先の最新指示、存在する `ROADMAP.md` / `doc/ROADMAP.md` / `progress.txt` の正本を読む。Git管理外の資料は必要な対象だけ引き継ぎ、コピー側から正本へ並行上書きしない。正本の更新は統括が集約する。
+- 開始元と担当先の最新指示を読む。Git管理外の資料は必要な対象だけ引き継ぎ、コピー側から正本へ並行上書きしない。正本の更新は統括が集約する。
 - 同じworktreeの編集者は1体に限る。旧担当の編集停止を確認して引き継ぎ、環境を変えるテストと実装は並行させない。
 
 Worktrunk未導入、非Gitディレクトリ、権限不足では環境を勝手に変更せず、既存作業を保全して制約を報告する。
