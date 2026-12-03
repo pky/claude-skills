@@ -24,7 +24,7 @@ description: gh pr create で PR を作った直後から、マージできる�
    - 最初の行に「この会話は PR #<番号> の見張り役。pr-auto:babysit の決まりで見張り、別の会話へ渡さない」
    - 2行目に「最初に `cd <worktree の絶対パス>` だけを1回実行してから作業する」
 2. ペインの分割先は herdr:codex-in-herdr スキルの決め方に従い、`--cwd <メインの作業ツリー>`（`git worktree list` の先頭の行のパス）を付けて割る。worktree では割らない（Claude Code は、起動した場所と cd した今の場所に `.claude/.cc-writes` を作り直すので、worktree で起動すると、片付けたあとに空のフォルダが残る）。返る pane_id を控える
-3. `herdr agent start babysit-<リポジトリ名>-<PR 番号> --kind claude --pane <pane_id> -- --model sonnet` で Claude を Sonnet で起動する（5分ごとの確認と、指摘の妥当さやマージできるかの判断には Sonnet で足りるため）。agent 名は動いている agent の中で一意でなければならないので、リポジトリ名を入れる（32文字を超えるならリポジトリ名を切り詰める）。準備ができるまで待って返る
+3. `herdr agent start babysit-<リポジトリ名>-<PR 番号> --kind claude --pane <pane_id> -- --model sonnet` で Claude を Sonnet で起動する（5分ごとの確認と、指摘の妥当さやマージできるかの判断には Sonnet で足りるため）。agent 名は動いている agent の中で一意でなければならないので、リポジトリ名を入れる。herdr は小文字、数字、`-`、`_` だけの1〜32文字しか受け付けないので、リポジトリ名は小文字にし、それ以外の文字は `-` に置き換える（PKPane なら `babysit-pkpane-25`）。32文字を超えるならリポジトリ名を切り詰める。準備ができるまで待って返る
 4. `herdr agent prompt <pane_id> "Read <メモの絶対パス> and follow it. Run pr-auto:babysit for PR #<番号>." --wait --until working --timeout 60000` で渡す。3か4が失敗したら、`herdr agent read <pane_id>` で画面を読んで原因を報告に書き、渡すのをやめて元の会話が自分で見張る
 5. 報告の前に、元の会話はメインの作業ツリーへ `cd` だけを1回実行し、worktree から出る（出ないと、片付けたあとに元の会話が空のフォルダを作り直す）。報告には、PR の URL、渡し先の pane_id、メモの絶対パスを書く。ペインは片付けが終わるまで閉じない
 6. 見張り役は、マージできる状態の報告を書いたら、メモにある元の会話のペインへ `herdr agent prompt <元の会話のペイン> "PR #<番号> is ready to merge."` で知らせる。利用者は元の会話を見ているので、見張り役のペインに書くだけでは伝わらない。知らせを受けた元の会話は、利用者に「PR #<番号> はマージできます。今まで通りメインの作業ツリーでマージしてください」と伝える。見張り役が /loop を始められないときや、gh の認証切れなどで続けて3回確かめられないときも、原因を引継ぎメモの末尾に書き足してから `herdr agent prompt <元の会話のペイン> "PR #<番号> babysit is not watching. Read <メモの絶対パス>."` で知らせる。元の会話はメモの末尾を読み、見張れていないことと原因を利用者に伝える
