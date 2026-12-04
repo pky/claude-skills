@@ -1,6 +1,6 @@
 ---
 name: worktree-flow
-description: Worktrunk（wt コマンド）で worktree を作る、設定や資料を準備する、マージ後に消すときの手順。wt switch で新しい worktree を作る前、.worktreeinclude や copy-ignored を使う前、PR がマージされたと聞いて worktree とブランチを片付ける前に必ず使う。
+description: Worktrunk（wt コマンド）で worktree を作る、設定や資料を準備する、マージ後に消すときの手順と、作業場所（worktree かメインの作業ツリーか）の決め方。Git リポジトリでファイルを変える作業を始める前（ブランチを作る前、git switch で切り替える前を含む）、wt switch で新しい worktree を作る前、.worktreeinclude や copy-ignored を使う前、PR がマージされたと聞いて worktree とブランチを片付ける前に必ず使う。
 ---
 
 # Worktrunk の手順
