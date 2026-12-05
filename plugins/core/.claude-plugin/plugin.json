@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "description": "どの環境でも使う作業の型（completion-criteria）",
+  "description": "どの環境でも使う作業の型（completion-criteria、headless-e2e など）",
   "author": {
     "name": "pky"
   }
