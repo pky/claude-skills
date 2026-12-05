@@ -1,6 +1,6 @@
 ---
 name: html-doc
-description: ドキュメントや手順書を、外部の資源に頼らない1枚の HTML で作る。目次、要約、更新日、印刷用のスタイルを入れ、図は stack-diagram か diagram-design で作り、日本語は yomiyasu で推敲する。ドキュメント、手順書、設計資料、説明資料、まとめを作ってと頼まれたときに使う。README や AGENTS.md などリポジトリの Markdown を直すときは使わない。
+description: ドキュメントや手順書を、外部の資源に頼らない1枚の HTML で作る。目次、要約、更新日、印刷用のスタイルを入れ、図は stack-diagram か diagram-design で作り、日本語は yomiyasu で推敲し、html-share で公開して URL を返す。ドキュメント、手順書、設計資料、説明資料、まとめを作ってと頼まれたときに使う。README や AGENTS.md などリポジトリの Markdown を直すときは使わない。
 ---
 
 # html-doc
@@ -73,15 +73,21 @@ python3 <skill>/scripts/check_doc.py <保存先>/<名前>.html
 `FAIL:` の行が違反の場所と前後の文字を示す。FAIL が出たら下書きを直し、6 から打ち直す。完成のファイルは直さない（6 で上書きされる）。`PASS` が出るまで繰り返し、検査を通さずに完了としない。
 完成の HTML に PNG の `<img>` が残っている場合は `check_doc.py` が `FAIL` を出す。
 
+## 8. 公開
+
+完成の `<名前>.html` を html-share で公開する。打つコマンドと案件名の決め方は html-report skill の「5. 公開」に従う。出力の1行が文書の URL。share プラグインが入っていないときは公開を飛ばし、完了報告に開くコマンドを書く。
+
 ## 完了条件
 
 - 保存先に1枚の HTML があり、check_doc.py が `PASS` を出す
 - 図があるときは stack-diagram か diagram-design の PNG をインラインの `<svg>` で埋め込んでいる
 - yomiyasu で推敲した
+- html-share publish が URL を出した（share プラグインがないときを除く）
 
 ## 完了報告
 
+- 文書の URL（html-share publish の出力）
 - 保存先の絶対パス
 - check_doc.py の結果
 - 図の数と、図ごとに使った skill（stack-diagram か diagram-design）
-- ブラウザで開くコマンド（`open <名前>.html` の絶対パス）。sandbox では open が使えないため、利用者に打ってもらう
+- 公開しなかったときだけ、ブラウザで開くコマンド（`open <名前>.html` の絶対パス）。sandbox では open が使えないため、利用者に打ってもらう

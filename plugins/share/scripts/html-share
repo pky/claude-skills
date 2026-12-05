@@ -308,7 +308,7 @@ def listing(root):
 def view(page, content_port):
     title = escape(page.title)
     url = f"http://{HOST}:{content_port}/p/{escape(page.id)}.html"
-    return document(title, f'<a href="/">一覧に戻る</a><h1>{title}</h1><iframe src="{url}" sandbox="{REPORT_SANDBOX}" title="{title}"></iframe>')
+    return document(title, f'<a href="/">一覧に戻る</a><h1>{title}</h1><iframe src="{url}" sandbox="{REPORT_SANDBOX}" allow="clipboard-write" title="{title}"></iframe>')
 
 
 class ShareHandler(BaseHTTPRequestHandler):

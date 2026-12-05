@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "share",
+  "version": "0.1.0",
+  "description": "AI が書いた HTML の報告を1か所に集め、ローカルのサイトで読む（html-share）"
+}
