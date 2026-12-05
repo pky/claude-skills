@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "core",
-  "version": "0.2.0",
-  "description": "実装前の観測可能な完了条件と検証方法を定める",
+  "version": "0.3.0",
+  "description": "実装前の観測可能な完了条件と検証方法を定め、画面を操作しない e2e を書く",
   "extensions": {
     "com.openai": {
       "hooks": []
