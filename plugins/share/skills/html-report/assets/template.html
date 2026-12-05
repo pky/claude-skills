@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>受付フローの見直し</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --background: #f5f5f0;
+      --surface: #fff;
+      --text: #202724;
+      --muted: #495950;
+      --line: #b0bdb5;
+      --accent: #1c634d;
+      --accent-text: #fff;
+      --decision: #a12f39;
+      --before: #fff1ef;
+      --after: #e6f4e9;
+    }
+
+    @media screen and (prefers-color-scheme: dark) {
+      :root {
+        color-scheme: dark;
+        --background: #151b18;
+        --surface: #1e2822;
+        --text: #eef4ef;
+        --muted: #bfcec4;
+        --line: #65776c;
+        --accent: #a2d8bc;
+        --accent-text: #17281f;
+        --decision: #ff9fa8;
+        --before: #39262a;
+        --after: #23382d;
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      padding: 0 1rem 12rem;
+      background: var(--background);
+      color: var(--text);
+      font: 1rem / 1.7 system-ui, sans-serif;
+      overflow-wrap: anywhere;
+    }
+
+    main, .copy-inner { max-width: 64rem; margin-inline: auto; }
+    main { padding-top: clamp(1.5rem, 5vw, 3rem); }
+    h1, h2, h3, h4 { line-height: 1.35; }
+    h1 { margin: 0 0 1.5rem; font-size: clamp(1.75rem, 4vw, 2.75rem); }
+    h2 { margin: 0 0 0.75rem; font-size: 1.35rem; }
+    h3, h4 { margin: 0 0 0.5rem; font-size: 1rem; }
+    p { margin: 0; }
+    section + section { margin-top: 2rem; }
+
+    #summary {
+      border-inline-start: 0.25rem solid var(--accent);
+      padding: 0.9rem 1.1rem;
+      background: var(--surface);
+    }
+
+    #summary ul { margin: 0; padding-inline-start: 1.3rem; }
+
+    .point-row, .comparison {
+      display: grid;
+      align-items: start;
+      gap: 1rem;
+    }
+
+    .point-row { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+    .comparison { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+    .decision, .change, .note {
+      padding: 1rem;
+      border: 1px solid var(--line);
+      border-radius: 0.5rem;
+      background: var(--surface);
+    }
+
+    .decision { border: 2px solid var(--decision); }
+    fieldset { margin: 0; padding: 0; min-inline-size: 0; border: 0; }
+    legend { padding: 0; font-weight: 700; }
+    .choice { display: block; margin-top: 0.35rem; }
+    input[type="radio"] { accent-color: var(--accent); }
+    .recommended { margin-inline-start: 0.35rem; color: var(--decision); font-weight: 700; }
+
+    .change-context { margin-block: 0.75rem; color: var(--muted); }
+    .before, .after { padding: 0.75rem; border-radius: 0.25rem; }
+    .before { background: var(--before); }
+    .after { background: var(--after); }
+
+    .comment-label { display: block; margin-top: 0.75rem; font-size: 0.9rem; }
+    textarea {
+      display: block;
+      width: 100%;
+      padding: 0.4rem 0.55rem;
+      border: 1px solid var(--line);
+      border-radius: 0.25rem;
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+    }
+
+    .comment { resize: vertical; }
+    .copy-bar {
+      position: fixed;
+      inset: auto 0 0;
+      border-top: 1px solid var(--line);
+      padding: 0.65rem 1rem;
+      background: var(--surface);
+    }
+
+    .copy-controls { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.45rem; }
+    #copy {
+      flex: none;
+      padding: 0.35rem 0.9rem;
+      border: 1px solid transparent;
+      border-radius: 0.25rem;
+      background: var(--accent);
+      color: var(--accent-text);
+      font: inherit;
+      cursor: pointer;
+    }
+
+    #copy-status { font-size: 0.9rem; }
+    #copy-output { resize: none; font-size: 0.9rem; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+    @media screen and (max-width: 42rem) {
+      .point-row, .comparison { grid-template-columns: minmax(0, 1fr); }
+    }
+
+    @media print {
+      body, #summary, .decision, .change, .note, .before, .after { background: #fff; color: #000; }
+      body, main { padding: 0; }
+      .point-row { grid-template-columns: minmax(0, 1fr); }
+      .decision, .change, .note { break-inside: avoid; }
+      .before, .after { border: 1px solid #777; }
+      .copy-bar { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>受付フローの見直し</h1>
+    <section id="summary">
+      <h2>結論</h2>
+      <ul>
+        <li>問い合わせ窓口の一本化</li>
+        <li>社内2部署での先行運用を推奨</li>
+        <li>一次回答の期限を翌営業日とする案</li>
+      </ul>
+    </section>
+
+    <section id="rollout">
+      <h2>運用開始の範囲</h2>
+      <div class="point-row">
+        <p>現行の窓口は部署ごとに分散。受付担当の負荷と案内の漏れを確認できる、2部署に絞った先行運用を提案。</p>
+        <aside class="decision" data-id="d1" data-label="開始範囲">
+          <fieldset>
+            <legend>どの範囲から開始するか</legend>
+            <label class="choice" data-recommended>
+              <input type="radio" name="d1" value="2部署で先行"> 2部署で先行 <span class="recommended">推奨</span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="d1" value="全部署で開始"> 全部署で開始
+            </label>
+          </fieldset>
+          <label class="comment-label">コメント<textarea class="comment" rows="2"></textarea></label>
+        </aside>
+      </div>
+    </section>
+
+    <section id="guidance">
+      <h2>受付手順の修正案</h2>
+      <article class="change" data-id="c1" data-label="一次回答の期限">
+        <h3 class="change-topic">一次回答の期限</h3>
+        <p class="change-context">前の段落　受付担当による問い合わせ内容と連絡先の確認。</p>
+        <div class="comparison">
+          <div class="before">
+            <h4>修正前</h4>
+            <p>問い合わせ内容の確認後、順次回答。</p>
+          </div>
+          <div class="after">
+            <h4>修正後</h4>
+            <p>翌営業日までに、回答または回答予定日の連絡。</p>
+          </div>
+        </div>
+        <p class="change-context">後の段落　担当部署への引き継ぎと対応履歴の記録。</p>
+        <label class="comment-label">コメント<textarea class="comment" rows="2"></textarea></label>
+      </article>
+    </section>
+
+    <section id="follow-up">
+      <h2>先行運用中の確認</h2>
+      <article class="note" data-id="n1" data-label="集計項目">
+        <p>週ごとの受付件数と、翌営業日までに一次回答できた割合の集計。</p>
+        <label class="comment-label">コメント<textarea class="comment" rows="2"></textarea></label>
+      </article>
+    </section>
+  </main>
+
+  <footer class="copy-bar" aria-label="回答のコピー">
+    <div class="copy-inner">
+      <div class="copy-controls">
+        <button id="copy" type="button">コピー</button>
+        <p id="copy-status" role="status"></p>
+      </div>
+      <textarea id="copy-output" rows="2" readonly aria-label="コピー内容"></textarea>
+    </div>
+  </footer>
+
+  <script>
+    const copyButton = document.getElementById('copy');
+    const copyStatus = document.getElementById('copy-status');
+    const output = document.getElementById('copy-output');
+
+    function collectLines() {
+      const lines = [];
+      for (const item of document.querySelectorAll('[data-id]')) {
+        const choice = item.querySelector('input[type="radio"]:checked');
+        const comment = item.querySelector('textarea.comment')?.value.trim().replace(/\s*[\r\n]+\s*/g, ' ');
+        const parts = [];
+        if (choice) parts.push(`選択 ${choice.value}`);
+        if (comment) parts.push(`コメント ${comment}`);
+        if (parts.length) lines.push(`${item.dataset.id} ${item.dataset.label}: ${parts.join(' / ')}`);
+      }
+      return lines;
+    }
+
+    async function writeClipboard(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        try {
+          return document.execCommand('copy');
+        } catch {
+          return false;
+        }
+      }
+    }
+
+    copyButton.addEventListener('click', async () => {
+      const lines = collectLines();
+      output.value = lines.join('\n');
+      if (!lines.length) {
+        copyStatus.textContent = '選んだ項目もコメントもない';
+        return;
+      }
+
+      copyButton.disabled = true;
+      copyStatus.textContent = '';
+      output.focus();
+      output.select();
+      const copied = await writeClipboard(output.value);
+      copyButton.disabled = false;
+      copyStatus.textContent = copied
+        ? `${lines.length} 件をコピーした`
+        : 'クリップボードに書けなかった。下の欄を選択済み。⌘C でコピーする';
+    });
+  </script>
+</body>
+</html>
