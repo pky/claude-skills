@@ -1,0 +1,18 @@
+{
+  "description": "セッション開始時に HTML 共有サーバーを起動する",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/html-share", "ensure"],
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

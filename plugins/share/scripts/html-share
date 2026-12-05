@@ -6,16 +6,19 @@ from datetime import datetime
 import fcntl
 from html import escape, unescape
 from html.parser import HTMLParser
+from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import unquote
 
 
@@ -103,6 +106,73 @@ def staged_file(directory, content):
             temporary.unlink(missing_ok=True)
 
 
+def server_running(port, timeout=1):
+    connection = HTTPConnection(HOST, port, timeout=timeout)
+    try:
+        connection.request("GET", "/")
+        with connection.getresponse():
+            return True
+    except (OSError, HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def open_runtime_file(path, flags):
+    descriptor = os.open(path, (flags & ~os.O_TRUNC) | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if info.st_uid != os.getuid() or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077:
+            raise OSError(f"一時ファイルには現在のユーザーが所有し、グループやその他の権限がない通常ファイルを指定してください（{path}）")
+        if flags & os.O_TRUNC:
+            os.ftruncate(descriptor, 0)
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return descriptor
+
+
+def ensure(root, port):
+    root.mkdir(parents=True, exist_ok=True)
+    with storage_lock(root):
+        if server_running(port):
+            return
+
+        temporary = Path(tempfile.gettempdir())
+        pid_path = temporary / f"html-share-{port}.pid"
+        log_path = temporary / f"html-share-{port}.log"
+        with open(log_path, "wb", opener=open_runtime_file) as log:
+            child = subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()), "serve"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+                start_new_session=True, close_fds=True,
+            )
+
+        try:
+            with open(pid_path, "w", encoding="ascii", opener=open_runtime_file) as pid_file:
+                pid_file.write(f"{child.pid}\n")
+
+            deadline = time.monotonic() + 5
+            while child.poll() is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if server_running(port, timeout=min(1, remaining)):
+                    return
+                time.sleep(0.05)
+
+            status = child.poll()
+            reason = "サーバーの起動がタイムアウトしました" if status is None else f"サーバーが起動中に終了しました（終了コード {status}）"
+            with open(log_path, encoding="utf-8", errors="replace", opener=open_runtime_file) as log:
+                tail = "\n".join(log.read().splitlines()[-10:])
+            raise OSError(f"{reason}\n{tail}".rstrip())
+        except BaseException:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            raise
+
+
 def publish(root, args):
     source = args.file.absolute()
     if not source.is_file() or source.suffix.lower() not in {".html", ".htm"}:
@@ -115,7 +185,11 @@ def publish(root, args):
     title = args.title if args.title is not None else html_title(content, source.stem)
     slug = re.sub(r"[^a-z0-9]+", "-", source.stem.lower()).strip("-") or "page"
     directory = root / project
-    root.mkdir(parents=True, exist_ok=True)
+    try:
+        ensure(root, port)
+    except OSError as error:
+        print(f"html-share: 警告: {error}", file=sys.stderr)
+        root.mkdir(parents=True, exist_ok=True)
     with storage_lock(root):
         if directory.is_symlink():
             raise ValueError("案件の保存先がシンボリックリンクです")
@@ -509,6 +583,7 @@ def main():
     serve_args = commands.add_parser("serve", help="管理画面と HTML のサーバーを起動する")
     serve_args.add_argument("--port", type=parse_port, default=os.environ.get("HTML_SHARE_PORT", "8765"))
     serve_args.add_argument("--content-port", type=parse_port, default=os.environ.get("HTML_SHARE_CONTENT_PORT", "8766"))
+    commands.add_parser("ensure", help="サーバーが起動していなければ起動する")
     commands.add_parser("plist", help="launchd 用の設定を標準出力に出す")
     args = parser.parse_args()
     root = Path(os.environ.get("HTML_SHARE_ROOT", "~/Documents/html-share")).expanduser()
@@ -517,10 +592,12 @@ def main():
             publish(root.resolve(), args)
         elif args.command == "serve":
             serve(root.resolve(), args)
+        elif args.command == "ensure":
+            ensure(root.resolve(), parse_port(os.environ.get("HTML_SHARE_PORT", "8765")))
         else:
             print_plist(os.path.abspath(root))
     except (OSError, ValueError, argparse.ArgumentTypeError) as error:
-        parser.exit(2, f"html-share: {error}\n")
+        parser.exit(1 if args.command == "ensure" else 2, f"html-share: {error}\n")
 
 
 if __name__ == "__main__":

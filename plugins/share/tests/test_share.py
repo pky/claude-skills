@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import signal
 import socket
 import subprocess
 import tempfile
@@ -28,7 +29,64 @@ class ShareTests(unittest.TestCase):
             "HTML_SHARE_ROOT": str(self.root),
             "HTML_SHARE_PORT": "18765",
             "HTML_SHARE_CONTENT_PORT": "18766",
+            "TMPDIR": str(self.directory),
         }
+
+        def stop_auto_started_server():
+            pid_path = self.directory / f"html-share-{self.env['HTML_SHARE_PORT']}.pid"
+            try:
+                pid = int(pid_path.read_text(encoding="ascii"))
+                os.kill(pid, signal.SIGTERM)
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    try:
+                        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                    except (OSError, IndexError):
+                        try:
+                            state = subprocess.run(
+                                ["ps", "-o", "stat=", "-p", str(pid)],
+                                capture_output=True,
+                                text=True,
+                            ).stdout.strip()
+                        except OSError:
+                            state = ""
+                    if state.startswith("Z"):
+                        return
+                    os.kill(pid, 0)
+                    time.sleep(0.05)
+            except (FileNotFoundError, ProcessLookupError):
+                return
+            self.fail(f"自動起動したサーバー（PID {pid}）が終了しませんでした")
+
+        self.addCleanup(stop_auto_started_server)
+
+    def test_ensure_starts_and_reuses_the_server_for_publish(self):
+        admin, content = self.available_ports()
+        self.env.update(HTML_SHARE_PORT=str(admin), HTML_SHARE_CONTENT_PORT=str(content))
+
+        result = self.run_cli("ensure")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.request(admin, "/")[0], 200)
+        self.assertEqual(self.request(content, "/")[0], 404)
+
+        pid_path = self.directory / f"html-share-{admin}.pid"
+        pid = pid_path.read_text(encoding="ascii")
+        result = self.run_cli("ensure")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(pid_path.read_text(encoding="ascii"), pid)
+
+        url = urlsplit(self.publish())
+        self.assertEqual(url.port, admin)
+        self.assertEqual(self.request(admin, url.path)[0], 200)
+
+        plugin = SCRIPT.parent.parent
+        hooks = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+        hook = hooks["hooks"]["SessionStart"][0]["hooks"][0]
+        script, command = hook["args"]
+        self.assertEqual(Path(script.replace("${CLAUDE_PLUGIN_ROOT}", str(plugin))), SCRIPT)
+        self.assertEqual(command, "ensure")
 
     def run_cli(self, *args, cwd=None):
         return subprocess.run(
