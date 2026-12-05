@@ -39,6 +39,19 @@ class ShareTests(unittest.TestCase):
                 os.kill(pid, signal.SIGTERM)
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
+                    try:
+                        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+                    except (OSError, IndexError):
+                        try:
+                            state = subprocess.run(
+                                ["ps", "-o", "stat=", "-p", str(pid)],
+                                capture_output=True,
+                                text=True,
+                            ).stdout.strip()
+                        except OSError:
+                            state = ""
+                    if state.startswith("Z"):
+                        return
                     os.kill(pid, 0)
                     time.sleep(0.05)
             except (FileNotFoundError, ProcessLookupError):
