@@ -344,11 +344,14 @@ def select_root(requested):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--days", type=int, default=7)
+    parser.add_argument("--days", "--d", type=int, default=7)
     parser.add_argument("--root")
     parser.add_argument("--now", type=parse_time)
     parser.add_argument("--merged")
+    parser.add_argument("--diagnose", action="store_true")
     args = parser.parse_args()
+    if args.diagnose and args.merged is not None:
+        parser.error("--diagnose と --merged は同時に指定できません")
     now = args.now if args.now is not None else datetime.now(timezone.utc)
     try:
         since = now - timedelta(days=args.days)
@@ -388,6 +391,18 @@ def main():
         ),
         "pull_requests": extractor.pull_requests(),
     }
+    if args.diagnose:
+        result = {
+            key: result[key]
+            for key in ("since", "root", "files", "subagent_files", "corrections_total", "corrections")
+        }
+        result["corrections"] = [
+            {
+                "project": item["project"], "cwd": item["cwd"],
+                "timestamp": item["timestamp"], "text": item["text"][:150],
+            }
+            for item in result["corrections"]
+        ]
     output = json.dumps(result, ensure_ascii=False, indent=1)
     print(output.encode("utf-8", errors="backslashreplace").decode("utf-8"))
     return 0
