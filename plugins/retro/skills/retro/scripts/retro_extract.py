@@ -397,7 +397,10 @@ def main():
             for key in ("since", "root", "files", "subagent_files", "corrections_total", "corrections")
         }
         result["corrections"] = [
-            {"cwd": item["cwd"], "timestamp": item["timestamp"], "text": item["text"][:150]}
+            {
+                "project": item["project"], "cwd": item["cwd"],
+                "timestamp": item["timestamp"], "text": item["text"][:150],
+            }
             for item in result["corrections"]
         ]
     output = json.dumps(result, ensure_ascii=False, indent=1)

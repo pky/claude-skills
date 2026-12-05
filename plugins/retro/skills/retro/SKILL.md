@@ -43,11 +43,11 @@ retro.json の次の項目を読む。
 
 - `python3 -I <Base directory>/scripts/retro_extract.py --days <日数> --diagnose` を実行し、出力をセッションの scratchpad に diagnose.json として保存する。gh search prs と context_stats.py は走らせない
 - 終了コードが 0 でなければ、標準エラーをそのまま報告して終える
-- diagnose.json の corrections は、各発言の cwd、timestamp、先頭 150 文字の text だけを持つ。全部を自分で読む
+- diagnose.json の corrections は、各発言の project、cwd、timestamp、先頭 150 文字の text だけを持つ。全部を自分で読む
 
 ## 2d. ルールごとに数える（診断）
 
-照合先は 2 と同じにし、~/.claude/CLAUDE.md が @ で読み込むファイル（~/mac_home/.codex/instructions/common.md と claude-code.md）も含める。プロジェクトのメモリは、cwd の英数字以外を `-` に置き換えた名前のディレクトリにある。
+照合先は 2 と同じにし、~/.claude/CLAUDE.md が @ で読み込むファイル（~/mac_home/.codex/instructions/common.md と claude-code.md）も含める。プロジェクトのメモリは、各項目の project を使い `<記録のディレクトリ>/<project>/memory/` で探す（cwd は途中で変わったり空だったりするため、メモリの場所には使わない）。
 
 - corrections のうち、指示への訂正でないもの（次の依頼、質問への答え、承認）を捨てる
 - 残りから「やり方の取り違え」型を選ぶ。結果の正誤ではなく、進め方（手順、使う道具やモデル、作業の範囲、報告の形）を直された指摘を指す
