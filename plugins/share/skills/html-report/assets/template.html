@@ -214,7 +214,7 @@
 
   <script>
     const copyButton = document.getElementById('copy');
-    const status = document.getElementById('copy-status');
+    const copyStatus = document.getElementById('copy-status');
     const output = document.getElementById('copy-output');
 
     function collectLines() {
@@ -247,17 +247,17 @@
       const lines = collectLines();
       output.value = lines.join('\n');
       if (!lines.length) {
-        status.textContent = '選んだ項目もコメントもない';
+        copyStatus.textContent = '選んだ項目もコメントもない';
         return;
       }
 
       copyButton.disabled = true;
-      status.textContent = '';
+      copyStatus.textContent = '';
       output.focus();
       output.select();
       const copied = await writeClipboard(output.value);
       copyButton.disabled = false;
-      status.textContent = copied
+      copyStatus.textContent = copied
         ? `${lines.length} 件をコピーした`
         : 'クリップボードに書けなかった。下の欄を選択済み。⌘C でコピーする';
     });

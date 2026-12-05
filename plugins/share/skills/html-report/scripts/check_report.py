@@ -33,6 +33,7 @@ TEXT_BOUNDARIES = EXEMPT_TEXT | {
     "main", "nav", "ol", "p", "section", "table", "td", "textarea", "th", "title",
     "tr", "ul",
 }
+ITEM_CLASSES = {"decision", "change", "note"}
 COPY_IDS = ("copy", "copy-output", "copy-status")
 POLITE_WORD = re.compile(r"です|ます")
 CSS_COMMENT = r"/\*[\s\S]*?(?:\*/|\Z)"
@@ -69,6 +70,7 @@ def srcset_urls(value):
 @dataclass
 class Decision:
     line: int
+    item_id: str
     radios: int = 0
     recommendations: int = 0
 
@@ -93,6 +95,8 @@ class ReportCheck(HTMLParser):
         self.decisions = []
         self.changes = []
         self.elements = []
+        self.first_script_line = None
+        self.has_copy_script = False
         self.text_tail = ""
 
     def check_reference(self, value, location):
@@ -122,21 +126,37 @@ class ReportCheck(HTMLParser):
                     self.check_reference(url, f"{line} 行目 <{tag} {name}>")
         if attributes.get("style"):
             self.check_css(attributes["style"], f"{line} 行目 <{tag} style>")
+        if tag == "script" and self.first_script_line is None:
+            self.first_script_line = line
 
         self.ids.add(attributes.get("id"))
-        if "data-id" in attributes:
-            item_id = (attributes["data-id"] or "").strip()
-            if not item_id:
-                self.failures.append(f"{line} 行目 <{tag}> の data-id が空")
-            elif item_id in self.item_lines:
-                self.failures.append(f"{line} 行目の data-id {item_id!r} が {self.item_lines[item_id]} 行目と重複")
+        is_copy_item = not ITEM_CLASSES.isdisjoint(classes)
+        has_item_id = "data-id" in attributes
+        item_id = attributes.get("data-id") or ""
+        if is_copy_item or has_item_id:
+            trimmed_id = item_id.strip()
+            if not trimmed_id:
+                self.failures.append(f"{line} 行目 <{tag}> の data-id がないか空")
+            elif trimmed_id in self.item_lines:
+                first_line = self.item_lines[trimmed_id]
+                self.failures.append(f"{line} 行目の data-id {trimmed_id!r} が {first_line} 行目と重複")
             else:
-                self.item_lines[item_id] = line
+                self.item_lines[trimmed_id] = line
+        if is_copy_item and not (attributes.get("data-label") or "").strip():
+            self.failures.append(f"{line} 行目 <{tag}> の data-label がないか空")
 
-        _, decision, change = self.elements[-1] if self.elements else (None, None, None)
+        _, decision, change, parent_item_line = self.elements[-1] if self.elements else (None, None, None, None)
+        if has_item_id:
+            if parent_item_line is not None:
+                self.failures.append(f"{line} 行目 <{tag}> の data-id が {parent_item_line} 行目の data-id と入れ子")
+            parent_item_line = line
         if decision is not None:
             if tag == "input" and (attributes.get("type") or "").lower() == "radio":
                 decision.radios += 1
+                if not (attributes.get("value") or "").strip():
+                    self.failures.append(f"{line} 行目 .decision 内の radio の value がないか空")
+                if decision.item_id.strip() and attributes.get("name") != decision.item_id:
+                    self.failures.append(f"{line} 行目 .decision 内の radio の name が data-id {decision.item_id!r} と異なる")
             if "data-recommended" in attributes:
                 decision.recommendations += 1
         if change is not None:
@@ -144,13 +164,13 @@ class ReportCheck(HTMLParser):
             change.after += "after" in classes
 
         if "decision" in classes:
-            decision = Decision(line)
+            decision = Decision(line, item_id)
             self.decisions.append(decision)
         if "change" in classes:
             change = Change(line)
             self.changes.append(change)
         if tag not in VOID_ELEMENTS:
-            self.elements.append((tag, decision, change))
+            self.elements.append((tag, decision, change, parent_item_line))
         if tag in TEXT_BOUNDARIES:
             self.text_tail = ""
 
@@ -167,7 +187,9 @@ class ReportCheck(HTMLParser):
         tag = self.elements[-1][0] if self.elements else None
         if tag == "style":
             self.check_css(data, f"{line} 行目 <style>")
-        if any(tag in EXEMPT_TEXT for tag, _, _ in self.elements):
+        elif tag == "script" and "copy-output" in data:
+            self.has_copy_script = True
+        if any(element[0] in EXEMPT_TEXT for element in self.elements):
             return
         if tag in {"title", "textarea"}:
             data = unescape(data)
@@ -193,6 +215,10 @@ class ReportCheck(HTMLParser):
         for element_id in COPY_IDS:
             if element_id not in self.ids:
                 self.failures.append(f"#{element_id} がない")
+        if self.first_script_line is None:
+            self.failures.append("文書に <script> がない")
+        elif not self.has_copy_script:
+            self.failures.append(f"{self.first_script_line} 行目以降の <script> の中に 'copy-output' がない")
         return self.failures
 
 

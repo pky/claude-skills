@@ -75,7 +75,7 @@ python3 <skill>/scripts/check_doc.py <保存先>/<名前>.html
 
 ## 8. 公開
 
-完成の `<名前>.html` を html-share で公開する。打つコマンドと案件名の決め方は html-report skill の「5. 公開」に従う。出力の1行が文書の URL。share プラグインが入っていないときは公開を飛ばし、完了報告に開くコマンドを書く。
+完成の `<名前>.html` を html-share で公開する。html-report skill を呼び、その「5. 公開」に従って打つ。そこでの `<skill>` は html-doc でなく html-report のディレクトリ。出力の1行が文書の URL。html-report skill が見つからないとき（share プラグインが入っていない）は公開を飛ばし、完了報告に開くコマンドを書く。
 
 ## 完了条件
 
