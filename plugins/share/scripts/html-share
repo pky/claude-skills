@@ -478,10 +478,14 @@ def serve(root, args):
 
 
 def print_plist(root):
+    environment = {"HTML_SHARE_ROOT": str(root)}
+    for name in ("HTML_SHARE_PORT", "HTML_SHARE_CONTENT_PORT"):
+        if name in os.environ:
+            environment[name] = str(parse_port(os.environ[name]))
     plistlib.dump({
         "Label": "com.pky.html-share",
         "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "serve"],
-        "EnvironmentVariables": {"HTML_SHARE_ROOT": str(root)},
+        "EnvironmentVariables": environment,
         "RunAtLoad": True,
         "KeepAlive": True,
     }, sys.stdout.buffer)
