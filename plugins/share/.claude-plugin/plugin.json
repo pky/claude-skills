@@ -1,0 +1,7 @@
+{
+  "name": "share",
+  "description": "AI が書いた HTML の報告を1か所に集め、ローカルのサイトで読む（html-share）",
+  "author": {
+    "name": "pky"
+  }
+}

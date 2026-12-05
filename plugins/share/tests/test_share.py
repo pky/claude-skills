@@ -1,0 +1,285 @@
+import contextlib
+import http.client
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+from urllib.parse import urlsplit
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "html-share"
+REPOSITORY = Path(__file__).resolve().parents[3]
+
+
+class ShareTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.root = self.directory / "published"
+        self.env = {
+            **os.environ,
+            "HTML_SHARE_ROOT": str(self.root),
+            "HTML_SHARE_PORT": "18765",
+            "HTML_SHARE_CONTENT_PORT": "18766",
+        }
+
+    def run_cli(self, *args, cwd=None):
+        return subprocess.run(
+            [str(SCRIPT), *map(str, args)],
+            cwd=cwd or self.directory,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    def publish(self, filename="report.html", html="<title>報告</title>", *args, cwd=None):
+        source = self.directory / filename
+        source.write_text(html, encoding="utf-8")
+        result = self.run_cli("publish", source, *args, cwd=cwd)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
+        return result.stdout.strip()
+
+    def set_created(self, url, created):
+        metadata = self.root / (urlsplit(url).path.removeprefix("/view/") + ".json")
+        values = json.loads(metadata.read_text(encoding="utf-8"))
+        values["created"] = created
+        metadata.write_text(json.dumps(values), encoding="utf-8")
+
+    def request(self, port, path, *, method="GET", headers=None, body=None):
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=2)) as client:
+            client.request(method, path, body=body, headers=headers or {})
+            response = client.getresponse()
+            return response.status, response.read().decode("utf-8")
+
+    def post(self, port, path, data, *, origin=None, content_type="application/json"):
+        headers = {"Content-Type": content_type}
+        if origin is not None:
+            headers["Origin"] = origin
+        return self.request(port, path, method="POST", headers=headers, body=json.dumps(data))
+
+    def available_ports(self):
+        with socket.socket() as admin, socket.socket() as content:
+            admin.bind(("127.0.0.1", 0))
+            content.bind(("127.0.0.1", 0))
+            return admin.getsockname()[1], content.getsockname()[1]
+
+    @contextlib.contextmanager
+    def serve(self, ports=None):
+        admin, content = ports or self.available_ports()
+        with subprocess.Popen(
+            [str(SCRIPT), "serve", "--port", str(admin), "--content-port", str(content)],
+            cwd=self.directory,
+            env=self.env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as process:
+            try:
+                deadline = time.monotonic() + 5
+                while True:
+                    if process.poll() is not None:
+                        self.fail(f"serve が起動できませんでした\n{process.stderr.read()}")
+                    try:
+                        self.request(admin, "/")
+                        self.request(content, "/")
+                        break
+                    except ConnectionRefusedError:
+                        if time.monotonic() >= deadline:
+                            self.fail("serve の起動がタイムアウトしました")
+                        time.sleep(0.01)
+                yield admin, content
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+
+    def test_publish_saves_html_and_metadata_and_prints_one_url(self):
+        html = '<!doctype html><title>日本語 &amp; &#x2605;</title><p>本文</p>'
+        url = self.publish("Daily Report.HTM", html, "--agent", "codex")
+        self.assertRegex(url, r"^http://127\.0\.0\.1:18765/view/misc/\d{8}-\d{6}-daily-report$")
+        stem = url.rsplit("/", 1)[-1]
+        project = self.root / "misc"
+        self.assertCountEqual([file.name for file in project.iterdir()], [stem + ".html", stem + ".json"])
+        self.assertEqual((project / (stem + ".html")).read_text(encoding="utf-8"), html)
+        metadata = json.loads((project / (stem + ".json")).read_text(encoding="utf-8"))
+        self.assertEqual(metadata["title"], "日本語 & ★")
+        self.assertEqual(metadata["project"], "misc")
+        self.assertEqual(metadata["agent"], "codex")
+        self.assertEqual(metadata["source"], str(self.directory / "Daily Report.HTM"))
+        self.assertRegex(metadata["created"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
+
+    def test_publish_twice_preserves_both_versions(self):
+        first = self.publish("same.html", "<p>初版</p>", "--project", "demo")
+        initial_stem = first.rsplit("/", 1)[-1]
+        project = self.root / "demo"
+        first_meta = project / (initial_stem + ".json")
+        initial_metadata = first_meta.read_bytes()
+        second = self.publish("same.html", "<p>第2版</p>", "--project", "demo", "--title", "差し替え")
+        self.assertNotEqual(first, second)
+        second_stem = second.rsplit("/", 1)[-1]
+        if initial_stem[:15] == second_stem[:15]:
+            self.assertEqual(second_stem, initial_stem + "-2")
+        self.assertEqual((project / (initial_stem + ".html")).read_text(encoding="utf-8"), "<p>初版</p>")
+        self.assertEqual(first_meta.read_bytes(), initial_metadata)
+        self.assertEqual(json.loads(initial_metadata)["title"], "same")
+        self.assertEqual((project / (second_stem + ".html")).read_text(encoding="utf-8"), "<p>第2版</p>")
+        self.assertEqual(json.loads((project / (second_stem + ".json")).read_bytes())["title"], "差し替え")
+
+    def test_publish_uses_main_repository_name_from_git_worktree(self):
+        main = self.directory / "main-repository"
+        worktree = self.directory / "different-worktree-name"
+        subprocess.run(
+            ["git", "clone", "--shared", "--no-checkout", str(REPOSITORY), str(main)],
+            check=True, capture_output=True, timeout=10,
+        )
+        subprocess.run(
+            ["git", "-C", str(main), "worktree", "add", "--detach", "--no-checkout", str(worktree)],
+            check=True, capture_output=True, timeout=10,
+        )
+        url = self.publish(cwd=worktree)
+        self.assertIn("/view/main-repository/", url)
+        self.assertEqual([path.name for path in self.root.iterdir()], ["main-repository"])
+
+    def test_invalid_publish_leaves_storage_empty(self):
+        html = self.directory / "report.html"
+        html.write_text("<p>本文</p>", encoding="utf-8")
+        txt = self.directory / "report.txt"
+        txt.write_text("<p>本文</p>", encoding="utf-8")
+        self.root.mkdir()
+        for args in [(self.directory / "missing.html",), (txt,), (html, "--project", "../x"),
+                     (html, "--project", "a/b"), (html, "--project", "a..b")]:
+            with self.subTest(args=args):
+                result = self.run_cli("publish", *args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr.strip())
+                self.assertEqual(list(self.root.iterdir()), [])
+                self.assertFalse((self.directory / "x").exists())
+
+    def test_listing_sorts_projects_and_pages_and_marks_only_trusted_view_read(self):
+        old = self.publish("z.html", "<title>古い報告</title>", "--project", "alpha")
+        middle = self.publish("b.html", "<title>別案件の報告</title>", "--project", "zeta")
+        new = self.publish("a.html", "<title>新しい報告</title>", "--project", "alpha")
+        self.set_created(old, "2026-01-01T10:00:00+00:00")
+        self.set_created(middle, "2026-01-02T10:00:00+00:00")
+        self.set_created(new, "2026-01-03T10:00:00+00:00")
+        new_path = urlsplit(new).path
+        with self.serve() as (admin, content):
+            status, first = self.request(admin, "/")
+            self.assertEqual(status, 200)
+            self.assertLess(first.index("新しい報告"), first.index("古い報告"))
+            self.assertLess(first.index("古い報告"), first.index("別案件の報告"))
+            self.assertEqual(first.count('class="unread"'), 3)
+
+            embedded_path = new_path.replace("/view/", "/p/", 1) + ".html"
+            status, view = self.request(admin, new_path, headers={"Sec-Fetch-Site": "same-site"})
+            self.assertEqual(status, 200)
+            self.assertIn(f'<iframe src="http://127.0.0.1:{content}{embedded_path}"', view)
+            sandbox = re.search(r'\bsandbox="([^"]*)"', view)
+            self.assertIsNotNone(sandbox)
+            self.assertCountEqual(sandbox[1].split(),
+                                  ["allow-scripts", "allow-same-origin", "allow-popups", "allow-forms", "allow-modals"])
+            self.assertEqual(self.request(content, embedded_path), (200, "<title>新しい報告</title>"))
+            self.assertEqual(self.request(admin, "/")[1].count('class="unread"'), 3)
+
+            self.assertEqual(self.request(admin, new_path, headers={"Sec-Fetch-Site": "same-origin"})[0], 200)
+            self.assertEqual(self.request(admin, "/")[1].count('class="unread"'), 2)
+            self.assertEqual(self.request(admin, urlsplit(old).path)[0], 200)
+            self.assertEqual(self.request(admin, "/")[1].count('class="unread"'), 1)
+
+    def test_pinned_project_stays_first_after_restart(self):
+        old = self.publish("a.html", "<title>ピン留め対象</title>", "--project", "zeta")
+        new = self.publish("b.html", "<title>新着の案件</title>", "--project", "alpha")
+        self.set_created(old, "2026-01-01T10:00:00+00:00")
+        self.set_created(new, "2026-01-02T10:00:00+00:00")
+        with self.serve() as (admin, _):
+            status, listing = self.request(admin, "/")
+            self.assertEqual(status, 200)
+            self.assertLess(listing.index("新着の案件"), listing.index("ピン留め対象"))
+            status, _ = self.post(admin, "/api/pin", {"project": "zeta", "pinned": True},
+                                  origin=f"http://127.0.0.1:{admin}")
+            self.assertIn(status, range(200, 300))
+            listing = self.request(admin, "/")[1]
+            self.assertLess(listing.index("ピン留め対象"), listing.index("新着の案件"))
+        with self.serve() as (admin, _):
+            status, listing = self.request(admin, "/")
+            self.assertEqual(status, 200)
+            self.assertLess(listing.index("ピン留め対象"), listing.index("新着の案件"))
+        state = json.loads((self.root / ".state.json").read_bytes())
+        self.assertIn("zeta", state["pins"])
+
+    def test_state_apis_reject_foreign_and_missing_origins(self):
+        url = self.publish()
+        page_id = urlsplit(url).path.removeprefix("/view/")
+        with self.serve() as (admin, content):
+            for path, data in [("/api/read", {"id": page_id}), ("/api/pin", {"project": "misc", "pinned": True})]:
+                for origin in [f"http://127.0.0.1:{content}", f"http://example.test:{admin}", None]:
+                    with self.subTest(path=path, origin=origin):
+                        self.assertEqual(self.post(admin, path, data, origin=origin)[0], 403)
+            self.assertFalse((self.root / ".state.json").exists())
+            origin = f"http://localhost:{admin}"
+            self.assertEqual(self.post(admin, "/api/read", {"id": page_id},
+                                       origin=origin, content_type="text/plain")[0], 415)
+            self.assertIn(self.post(admin, "/api/read", {"id": page_id}, origin=origin)[0], range(200, 300))
+            self.assertNotIn('class="unread"', self.request(admin, "/")[1])
+
+    def test_content_port_rejects_traversal_and_post(self):
+        url = self.publish()
+        content_path = urlsplit(url).path.replace("/view/", "/p/", 1) + ".html"
+        outside = self.directory / "outside.html"
+        outside.write_text("<p>保存先の外</p>", encoding="utf-8")
+        (self.root / "misc" / "linked.html").symlink_to(outside)
+        with self.serve() as (admin, content):
+            self.assertEqual(self.request(admin, urlsplit(url).path)[0], 200)
+            for path in ["/p/../.state.json", "/p/%2e%2e/.state.json", "/p/misc/%2e%2e%2f.state.json",
+                         "/p/misc/linked.html", "/p/", "/", "/api/read"]:
+                with self.subTest(path=path):
+                    self.assertEqual(self.request(content, path)[0], 404)
+            for path in [content_path, "/api/read"]:
+                self.assertEqual(self.post(content, path, {})[0], 405)
+
+    def test_listing_and_view_escape_title(self):
+        title = '<script>alert(1)</script>'
+        url = self.publish("script.html", f"<title>{title}</title>")
+        with self.serve() as (admin, _):
+            for path in ["/", urlsplit(url).path]:
+                with self.subTest(path=path):
+                    status, body = self.request(admin, path)
+                    self.assertEqual(status, 200)
+                    self.assertNotIn(title, body)
+                    self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", body)
+
+    def test_plist_passes_plutil_lint(self):
+        result = self.run_cli("plist")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path = self.directory / "share.plist"
+        path.write_text(result.stdout, encoding="utf-8")
+        lint = subprocess.run(["plutil", "-lint", str(path)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(lint.returncode, 0, lint.stdout + lint.stderr)
+        plist = plistlib.loads(result.stdout.encode("utf-8"))
+        self.assertEqual(plist["Label"], "com.pky.html-share")
+        python, script, command = plist["ProgramArguments"]
+        self.assertTrue(Path(python).is_absolute())
+        self.assertTrue(Path(python).is_file())
+        self.assertEqual(Path(script), SCRIPT)
+        self.assertEqual(command, "serve")
+        self.assertTrue(plist["RunAtLoad"])
+        self.assertTrue(plist["KeepAlive"])
+        self.assertEqual(plist["EnvironmentVariables"]["HTML_SHARE_ROOT"], str(self.root))
+
+
+if __name__ == "__main__":
+    unittest.main()

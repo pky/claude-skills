@@ -49,6 +49,11 @@
       "name": "doc",
       "source": "./plugins/doc",
       "description": "ドキュメントや手順書を、目次と図の入った1枚の HTML で作る（html-doc）"
+    },
+    {
+      "name": "share",
+      "source": "./plugins/share",
+      "description": "AI が書いた HTML の報告を1か所に集め、ローカルのサイトで読む（html-share）"
     }
   ]
 }

@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+import argparse
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+import fcntl
+from html import escape, unescape
+from html.parser import HTMLParser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+from urllib.parse import unquote
+
+
+HOST = "127.0.0.1"
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+MANAGEMENT_HTML = "text/html; charset=utf-8"
+
+
+def valid_name(value):
+    return isinstance(value, str) and ".." not in value and NAME.fullmatch(value) is not None
+
+
+def page_parts(page_id):
+    parts = page_id.split("/")
+    if len(parts) == 2 and all(valid_name(part) for part in parts):
+        return parts
+    return None
+
+
+def default_project():
+    try:
+        result = subprocess.run(["git", "rev-parse", "--git-common-dir"], capture_output=True, check=True)
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return "misc"
+    git_dir = os.path.abspath(os.fsdecode(result.stdout).rstrip("\n"))
+    return Path(git_dir).parent.name
+
+
+class TitleParser(HTMLParser):
+    CDATA_CONTENT_ELEMENTS = HTMLParser.CDATA_CONTENT_ELEMENTS + ("title",)
+
+    def __init__(self):
+        super().__init__()
+        self.in_title = False
+        self.title = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "title" and self.title is None:
+            self.in_title = True
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title = unescape(data).strip()
+
+    def handle_endtag(self, tag):
+        if tag == "title" and self.in_title:
+            if self.title is None:
+                self.title = ""
+            self.in_title = False
+
+
+def html_title(content, fallback):
+    parser = TitleParser()
+    encoding = "utf-16" if content.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    parser.feed(content.decode(encoding, errors="replace"))
+    parser.close()
+    return parser.title or fallback
+
+
+def json_bytes(data):
+    return (json.dumps(data, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+@contextmanager
+def storage_lock(root):
+    descriptor = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+@contextmanager
+def staged_file(directory, content):
+    with tempfile.NamedTemporaryFile(dir=directory, prefix=".html-share-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.close()
+            yield temporary
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def publish(root, args):
+    source = args.file.absolute()
+    if not source.is_file() or source.suffix.lower() not in {".html", ".htm"}:
+        raise ValueError("通常の HTML ファイル（.html または .htm）を指定してください")
+    project = args.project if args.project is not None else default_project()
+    if not valid_name(project):
+        raise ValueError("案件名に使えるのは英数字、ピリオド、ハイフン、アンダースコアです。先頭は英数字とし、連続するピリオドは使えません")
+    port = parse_port(os.environ.get("HTML_SHARE_PORT", "8765"))
+    content = source.read_bytes()
+    title = args.title if args.title is not None else html_title(content, source.stem)
+    slug = re.sub(r"[^a-z0-9]+", "-", source.stem.lower()).strip("-") or "page"
+    directory = root / project
+    root.mkdir(parents=True, exist_ok=True)
+    with storage_lock(root):
+        if directory.is_symlink():
+            raise ValueError("案件の保存先がシンボリックリンクです")
+        directory.mkdir(exist_ok=True)
+        now = datetime.now().astimezone()
+        prefix = f"{now:%Y%m%d-%H%M%S}-{slug}"
+        stem = prefix
+        number = 2
+        while any(os.path.lexists(directory / (stem + suffix)) for suffix in (".html", ".json")):
+            stem = f"{prefix}-{number}"
+            number += 1
+
+        metadata = json_bytes({
+            "title": title,
+            "project": project,
+            "created": now.isoformat(),
+            "agent": args.agent,
+            "source": str(source),
+        })
+        target = directory / (stem + ".html")
+        with staged_file(directory, content) as html_temp, staged_file(directory, metadata) as meta_temp:
+            html_temp.replace(target)
+            try:
+                meta_temp.replace(directory / (stem + ".json"))
+            except OSError:
+                target.unlink()
+                raise
+
+    print(f"http://{HOST}:{port}/view/{project}/{stem}")
+
+
+def inside_root(root, path):
+    try:
+        return path.resolve().is_relative_to(root)
+    except (OSError, RuntimeError):
+        return False
+
+
+@dataclass(frozen=True)
+class Page:
+    project: str
+    stem: str
+    title: str
+    created: float
+
+    @property
+    def id(self):
+        return f"{self.project}/{self.stem}"
+
+
+def load_page(root, project, stem):
+    directory = root / project
+    html_path = directory / (stem + ".html")
+    meta_path = directory / (stem + ".json")
+    if not all(inside_root(root, path) and path.is_file() for path in (html_path, meta_path)):
+        return None
+    try:
+        values = json.loads(meta_path.read_bytes())
+        title = values["title"]
+        if not isinstance(title, str) or values["project"] != project:
+            return None
+        created = datetime.fromisoformat(values["created"]).timestamp()
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return None
+    return Page(project, stem, title, created)
+
+
+def list_projects(root, pins):
+    projects = []
+    for directory in root.iterdir():
+        if not valid_name(directory.name) or not inside_root(root, directory) or not directory.is_dir():
+            continue
+        pages = []
+        for metadata in directory.glob("*.json"):
+            if valid_name(metadata.stem):
+                page = load_page(root, directory.name, metadata.stem)
+                if page is not None:
+                    pages.append(page)
+        if pages:
+            projects.append(sorted(pages, key=lambda page: (page.created, page.stem), reverse=True))
+    return sorted(projects, key=lambda pages: (pages[0].project not in pins, -pages[0].created, pages[0].project))
+
+
+def load_state(root):
+    path = root / ".state.json"
+    empty = {"read": [], "pins": []}
+    try:
+        if path.is_symlink():
+            return empty, True
+        values = json.loads(path.read_bytes())
+        if isinstance(values, dict) and all(
+            isinstance(values.get(field), list) and all(isinstance(item, str) for item in values[field])
+            for field in empty
+        ):
+            return values, False
+    except FileNotFoundError:
+        return empty, False
+    except ValueError:
+        pass
+    return empty, True
+
+
+def update_state(root, field, value, enabled=True):
+    with storage_lock(root):
+        state, broken = load_state(root)
+        entries = state[field]
+        if enabled and value not in entries:
+            entries.append(value)
+        elif not enabled and value in entries:
+            entries.remove(value)
+        elif not broken:
+            return
+        path = root / ".state.json"
+        with staged_file(root, json_bytes(state)) as temporary:
+            if broken:
+                backup = root / f".state.json.broken-{datetime.now():%Y%m%d-%H%M%S-%f}"
+                path.replace(backup)
+            temporary.replace(path)
+
+
+STYLES = """
+  body { margin: 2rem auto; max-width: 60rem; padding: 0 1rem; font: 1rem/1.6 system-ui, sans-serif; }
+  h1, h2 { line-height: 1.25; }
+  section { border-top: 1px solid #8886; padding: 1rem 0; }
+  section header { display: flex; align-items: baseline; gap: 1rem; }
+  section h2 { margin: 0; }
+  ul { margin-bottom: 0; padding-left: 1.5rem; }
+  li + li { margin-top: .35rem; }
+  .unread { color: #9d3800; margin-left: .5rem; }
+  iframe { display: block; width: 100%; min-height: 70vh; border: 1px solid #8886; }
+"""
+
+PIN_SCRIPT = """
+  document.querySelectorAll('button[data-project]').forEach(button => {
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      const pinned = button.getAttribute('aria-pressed') !== 'true';
+      try {
+        const response = await fetch('/api/pin', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({project: button.dataset.project, pinned}),
+        });
+        if (!response.ok) throw new Error();
+        location.reload();
+      } catch {
+        document.querySelector('[role="status"]').textContent = 'ピン留めを更新できませんでした。';
+        button.disabled = false;
+      }
+    });
+  });
+"""
+
+
+def document(title, body):
+    return f"""<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title><style>{STYLES}</style></head><body>{body}</body></html>
+""".encode("utf-8")
+
+
+def listing(root):
+    state, _ = load_state(root)
+    pins = set(state["pins"])
+    read = set(state["read"])
+    sections = []
+    for pages in list_projects(root, pins):
+        project = pages[0].project
+        escaped_project = escape(project)
+        pinned = project in pins
+        button = "ピン留めを解除" if pinned else "ピン留め"
+        pressed = "true" if pinned else "false"
+        items = []
+        for page in pages:
+            unread = ' <span class="unread">未読</span>' if page.id not in read else ""
+            items.append(f'<li><a href="/view/{escape(page.id)}">{escape(page.title)}</a>{unread}</li>')
+        sections.append(
+            f'<section><header><h2>{escaped_project}</h2>'
+            f'<button type="button" data-project="{escaped_project}" aria-pressed="{pressed}">{button}</button>'
+            f'</header><ul>{"".join(items)}</ul></section>'
+        )
+    body = "".join(sections) or "<p>公開された報告はありません。</p>"
+    return document("報告一覧", f'<h1>報告一覧</h1><p role="status"></p>{body}<script type="module">{PIN_SCRIPT}</script>')
+
+
+def view(page, content_port):
+    title = escape(page.title)
+    url = f"http://{HOST}:{content_port}/p/{escape(page.id)}.html"
+    sandbox = "allow-scripts allow-same-origin allow-popups allow-forms allow-modals"
+    return document(title, f'<a href="/">一覧に戻る</a><h1>{title}</h1><iframe src="{url}" sandbox="{sandbox}" title="{title}"></iframe>')
+
+
+class ShareHandler(BaseHTTPRequestHandler):
+    def send_body(self, status, body, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def request_path(self):
+        return unquote(self.path.partition("?")[0])
+
+
+class AdminHandler(ShareHandler):
+    def do_GET(self):
+        path = self.request_path()
+        root = self.server.root
+        if path == "/":
+            self.send_body(200, listing(root), MANAGEMENT_HTML)
+            return
+        parts = page_parts(path[len("/view/"):]) if path.startswith("/view/") else None
+        page = load_page(root, *parts) if parts else None
+        if page is None:
+            self.send_error(404)
+            return
+        if self.headers.get("Sec-Fetch-Site") in {None, "none", "same-origin"}:
+            try:
+                update_state(root, "read", page.id)
+            except OSError:
+                self.send_error(500)
+                return
+        self.send_body(200, view(page, self.server.content_port), MANAGEMENT_HTML)
+
+    def do_POST(self):
+        action = self.request_path()
+        if action not in {"/api/read", "/api/pin"}:
+            self.send_error(404)
+            return
+        port = self.server.server_port
+        origins = self.headers.get_all("Origin", [])
+        if len(origins) != 1 or origins[0] not in {f"http://{HOST}:{port}", f"http://localhost:{port}"}:
+            self.send_error(403)
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.send_error(415)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 65536:
+                raise ValueError("JSON の長さが範囲外です")
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                raise ValueError("JSON オブジェクトが必要です")
+        except (ValueError, RecursionError):
+            self.send_error(400)
+            return
+
+        root = self.server.root
+        try:
+            if action == "/api/read":
+                page_id = data.get("id")
+                parts = page_parts(page_id) if isinstance(page_id, str) else None
+                if not parts:
+                    self.send_error(400)
+                    return
+                if load_page(root, *parts) is None:
+                    self.send_error(404)
+                    return
+                update_state(root, "read", page_id)
+            else:
+                project, pinned = data.get("project"), data.get("pinned")
+                if not valid_name(project) or not isinstance(pinned, bool):
+                    self.send_error(400)
+                    return
+                directory = root / project
+                if not inside_root(root, directory) or not directory.is_dir():
+                    self.send_error(404)
+                    return
+                update_state(root, "pins", project, pinned)
+        except OSError:
+            self.send_error(500)
+            return
+        self.send_response(204)
+        self.end_headers()
+
+
+class ContentHandler(ShareHandler):
+    def do_GET(self):
+        parts = self.request_path().split("/")
+        if len(parts) != 4 or parts[:2] != ["", "p"] or not parts[3].endswith(".html"):
+            self.send_error(404)
+            return
+        project, filename = parts[2:]
+        if not valid_name(project) or not valid_name(filename):
+            self.send_error(404)
+            return
+        root = self.server.root
+        path = root / project / filename
+        if not inside_root(root, path) or not path.is_file():
+            self.send_error(404)
+            return
+        try:
+            content = path.read_bytes()
+        except OSError:
+            self.send_error(404)
+            return
+        try:
+            content.decode("utf-8")
+            content_type = "text/html; charset=utf-8"
+        except UnicodeDecodeError:
+            content_type = "text/html"
+        self.send_body(200, content, content_type)
+
+    def do_POST(self):
+        self.send_response(405)
+        self.send_header("Allow", "GET")
+        self.end_headers()
+
+
+class ShareServer(ThreadingHTTPServer):
+    def __init__(self, port, handler, root):
+        self.root = root
+        super().__init__((HOST, port), handler)
+
+
+def serve(root, args):
+    root.mkdir(parents=True, exist_ok=True)
+    with ShareServer(args.content_port, ContentHandler, root) as content:
+        with ShareServer(args.port, AdminHandler, root) as admin:
+            admin.content_port = content.server_port
+            thread = threading.Thread(target=content.serve_forever)
+            thread.start()
+            try:
+                admin.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                content.shutdown()
+                thread.join()
+
+
+def print_plist(root):
+    plistlib.dump({
+        "Label": "com.pky.html-share",
+        "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "serve"],
+        "EnvironmentVariables": {"HTML_SHARE_ROOT": str(root)},
+        "RunAtLoad": True,
+        "KeepAlive": True,
+    }, sys.stdout.buffer)
+
+
+def parse_port(value):
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("ポートは 1〜65535 を指定してください")
+    return port
+
+
+def main():
+    parser = argparse.ArgumentParser(description="HTML の報告をこの Mac で共有する")
+    commands = parser.add_subparsers(dest="command", required=True)
+    publish_args = commands.add_parser("publish", help="HTML を保存して表示 URL を出す")
+    publish_args.add_argument("file", type=Path)
+    publish_args.add_argument("--project")
+    publish_args.add_argument("--title")
+    publish_args.add_argument("--agent", choices=("claude", "codex", "other"), default="other")
+    serve_args = commands.add_parser("serve", help="管理画面と HTML のサーバーを起動する")
+    serve_args.add_argument("--port", type=parse_port, default=os.environ.get("HTML_SHARE_PORT", "8765"))
+    serve_args.add_argument("--content-port", type=parse_port, default=os.environ.get("HTML_SHARE_CONTENT_PORT", "8766"))
+    commands.add_parser("plist", help="launchd 用の設定を標準出力に出す")
+    args = parser.parse_args()
+    root = Path(os.environ.get("HTML_SHARE_ROOT", "~/Documents/html-share")).expanduser()
+    try:
+        if args.command == "publish":
+            publish(root.resolve(), args)
+        elif args.command == "serve":
+            serve(root.resolve(), args)
+        else:
+            print_plist(os.path.abspath(root))
+    except (OSError, ValueError, argparse.ArgumentTypeError) as error:
+        parser.exit(2, f"html-share: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
