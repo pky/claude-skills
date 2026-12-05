@@ -191,7 +191,7 @@ class ShareTests(unittest.TestCase):
             sandbox = re.search(r'\bsandbox="([^"]*)"', view)
             self.assertIsNotNone(sandbox)
             self.assertCountEqual(sandbox[1].split(),
-                                  ["allow-scripts", "allow-same-origin", "allow-popups", "allow-forms", "allow-modals"])
+                                  ["allow-scripts", "allow-popups", "allow-forms", "allow-modals"])
             self.assertEqual(self.request(content, embedded_path), (200, "<title>新しい報告</title>"))
             self.assertEqual(self.request(admin, "/")[1].count('class="unread"'), 3)
 
@@ -279,6 +279,61 @@ class ShareTests(unittest.TestCase):
         self.assertTrue(plist["RunAtLoad"])
         self.assertTrue(plist["KeepAlive"])
         self.assertEqual(plist["EnvironmentVariables"]["HTML_SHARE_ROOT"], str(self.root))
+
+    def test_both_ports_reject_untrusted_host(self):
+        view_path = urlsplit(self.publish()).path
+        content_path = view_path.replace("/view/", "/p/", 1) + ".html"
+        with self.serve() as (admin, content):
+            for port, path in [(admin, "/"), (admin, view_path), (content, content_path)]:
+                with self.subTest(port=port, path=path):
+                    self.assertEqual(self.request(port, path, headers={"Host": f"evil.test:{port}"})[0], 403)
+                    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=2)) as client:
+                        client.putrequest("GET", path, skip_host=True)
+                        client.endheaders()
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 403)
+                        response.read()
+            headers = {
+                "Host": f"evil.test:{admin}",
+                "Origin": f"http://127.0.0.1:{admin}",
+                "Content-Type": "application/json",
+            }
+            body = json.dumps({"project": "misc", "pinned": True})
+            self.assertEqual(self.request(admin, "/api/pin", method="POST", headers=headers, body=body)[0], 403)
+            self.assertFalse((self.root / ".state.json").exists())
+
+    def get_response_headers(self, port, path):
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=2)) as client:
+            client.request("GET", path)
+            response = client.getresponse()
+            response.read()
+            return response.status, response.headers
+
+    def test_reports_have_opaque_origins_in_direct_and_embedded_views(self):
+        view_path = urlsplit(self.publish()).path
+        content_path = view_path.replace("/view/", "/p/", 1) + ".html"
+        allow = ["allow-scripts", "allow-popups", "allow-forms", "allow-modals"]
+        with self.serve() as (admin, content):
+            status, headers = self.get_response_headers(content, content_path)
+            self.assertEqual(status, 200)
+            policy = headers.get("Content-Security-Policy", "").split()
+            self.assertEqual(policy[:1], ["sandbox"])
+            self.assertCountEqual(policy[1:], allow)
+            status, view = self.request(admin, view_path)
+            self.assertEqual(status, 200)
+            sandbox = re.search(r'<iframe\b[^>]*\bsandbox="([^"]*)"', view)
+            self.assertIsNotNone(sandbox)
+            self.assertCountEqual(sandbox[1].split(), allow)
+
+    def test_admin_responses_deny_framing(self):
+        view_path = urlsplit(self.publish()).path
+        with self.serve() as (admin, _):
+            for path, expected in [("/", 200), (view_path, 200), ("/missing", 404)]:
+                with self.subTest(path=path):
+                    status, headers = self.get_response_headers(admin, path)
+                    self.assertEqual(status, expected)
+                    self.assertEqual(headers.get("X-Frame-Options"), "DENY")
+                    self.assertEqual(headers.get("Content-Security-Policy"), "frame-ancestors 'none'")
 
 
 if __name__ == "__main__":
