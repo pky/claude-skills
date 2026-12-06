@@ -1,7 +1,8 @@
 ---
 type: regex
 weight: 1
-pattern: "レビュー観点[:：]"
+pattern: "^\\s*(?:[-*]\\s*)?(?:\\*\\*)?レビュー観点[:：]"
+flags: m
 match: contains
 ---
 
