@@ -1,0 +1,148 @@
+#!/bin/bash
+# 使い方: リポジトリ内で risk-level [<基点>] を実行する（既定は origin/main）。
+# merge-base から作業ツリーまでの変更を集計し、未追跡ファイルはパスだけを照合する。
+# RISK_LEVEL_MAX_LINES は行数の閾値（既定 400）、RISK_LEVEL_LOG は判定ログの保存先。
+set -u
+export LC_ALL=C
+shopt -s nocasematch
+
+base=${1-origin/main}
+max_lines=${RISK_LEVEL_MAX_LINES:-400}
+log_path=${RISK_LEVEL_LOG:-${HOME:+$HOME/Documents/risk-level/log.tsv}}
+
+fail() {
+  printf 'risk-level: %s\n' "$1" >&2
+  exit 2
+}
+
+classify_path() {
+  local path=$1 filename=${1##*/} tokens token category display_path=$1
+  local categories='' reported=' '
+
+  # 登録語の複合語はひとまとまりにしてから camelCase と英数字以外の境目で分ける。
+  tokens=$(sed -E '
+    s/([Ww])[Kk]WebView/\1kwebview/g
+    s/([Ww]eb)View/\1view/g
+    s/([Dd]eep|[Uu]niversal)Link/\1link/g
+    s/([Aa]pp)Links/\1links/g
+    s/([Ss]tore)Kit/\1kit/g
+    s/([Ss]ign)In/\1in/g
+    s/([Ss]ign)Up/\1up/g
+    s/([Ll]og)In/\1in/g
+    s/([Ll]og)Out/\1out/g
+    s/([Kk]ey)Chain/\1chain/g
+    s/([A-Z])([A-Z][a-z])/\1 \2/g
+    s/([a-z0-9])([A-Z])/\1 \2/g
+    s/[^[:alnum:]]+/ /g
+  ' <<< "$path")
+  for token in $tokens; do
+    case "$token" in
+      auth|authn|authz|oauth|authentication|authorization|authorize|login|logout|signin|signup|session|sessions|keychain) categories="$categories auth" ;;
+      permission|permissions|role|roles|acl|rbac) categories="$categories permission" ;;
+      billing|payment|payments|purchase|purchases|subscription|subscriptions|checkout|invoice|invoices|storekit|iap) categories="$categories billing" ;;
+      migration|migrations|migrate|delete|deletion|deletes|purge) categories="$categories data" ;;
+      sync|syncing|synchronization|syncer) categories="$categories sync" ;;
+      webview|wkwebview) categories="$categories webview" ;;
+      deeplink|deeplinks|universallink|universallinks|applinks) categories="$categories deeplink" ;;
+    esac
+  done
+
+  case "$filename" in
+    firestore.rules|storage.rules|database.rules.json) categories="$categories rules" ;;
+    *.entitlements) categories="$categories deeplink" ;;
+  esac
+  case "$filename" in
+    .env|.env.*) categories="$categories env" ;;
+  esac
+  case "/$path" in
+    */functions/*) categories="$categories functions" ;;
+  esac
+  [ -n "$categories" ] || return 0
+
+  case "$path" in
+    *[$'\t\r\n']*) printf -v display_path '%q' "$path" ;;
+  esac
+  matched_paths=$(( matched_paths + 1 ))
+  for category in $categories; do
+    case "$reported" in *" $category "*) continue ;; esac
+    reported="$reported$category "
+    case "$category" in
+      auth|permission|rules) level=high; audit=yes ;;
+      billing|data|sync) level=high ;;
+      functions|webview|deeplink|env) audit=yes ;;
+    esac
+    printf 'path: %s (%s)\n' "$display_path" "$category"
+  done
+}
+
+if [ "$#" -gt 1 ]; then
+  fail '使い方: risk-level [<基点>]'
+fi
+if ! root=$(git rev-parse --show-toplevel 2>/dev/null); then
+  fail 'Git リポジトリの作業ツリー内で実行してください'
+fi
+if ! merge_base=$(git merge-base -- "$base" HEAD 2>/dev/null); then
+  printf -v quoted_base '%q' "$base"
+  fail "基点 $quoted_base と HEAD の merge-base を取得できません"
+fi
+if ! [ "$max_lines" -ge 0 ] 2>/dev/null; then
+  fail 'RISK_LEVEL_MAX_LINES には 0 以上の整数を指定してください'
+fi
+
+if ! scratch=$(mktemp -d "${TMPDIR:-/tmp}/risk-level.XXXXXXXX" 2>/dev/null); then
+  fail '集計用の一時ディレクトリを作成できません'
+fi
+trap 'rm -rf -- "$scratch"' EXIT
+
+if ! git -C "$root" diff --numstat -z --no-ext-diff --no-textconv --find-renames "$merge_base" -- > "$scratch/numstat" 2>/dev/null ||
+   ! git -C "$root" ls-files --others --exclude-standard -z > "$scratch/paths" 2>/dev/null; then
+  fail '変更ファイルを取得できません'
+fi
+
+lines=0
+while IFS= read -r -d '' record; do
+  added=${record%%$'\t'*}
+  record=${record#*$'\t'}
+  deleted=${record%%$'\t'*}
+  path=${record#*$'\t'}
+  lines=$(( lines + ${added/-/0} + ${deleted/-/0} ))
+
+  # リネームの numstat は空のパスに続いて移動元・移動先を NUL 区切りで返す。
+  if [ -z "$path" ]; then
+    IFS= read -r -d '' old_path && IFS= read -r -d '' path || fail 'リネームのパスを読み取れません'
+    printf '%s\0' "$old_path"
+  fi
+  printf '%s\0' "$path"
+done < "$scratch/numstat" >> "$scratch/paths"
+
+if ! sort -zu "$scratch/paths" > "$scratch/unique-paths" 2>/dev/null; then
+  fail '変更ファイルのパスを集計できません'
+fi
+
+level=low
+audit=no
+matched_paths=0
+while IFS= read -r -d '' path; do
+  classify_path "$path"
+done < "$scratch/unique-paths" > "$scratch/matches"
+
+if [ "$lines" -gt "$max_lines" ]; then
+  level=high
+  printf 'size: %s > %s\n' "$lines" "$max_lines" >> "$scratch/matches"
+fi
+printf '%s\nsecurity-audit: %s\nlines: %s\n' "$level" "$audit" "$lines"
+cat "$scratch/matches"
+
+repo_name=${root##*/}
+case "$repo_name" in
+  *[$'\t\r\n']*) printf -v repo_name '%q' "$repo_name" ;;
+esac
+branch=$(git branch --show-current 2>/dev/null)
+head=$(git rev-parse --short HEAD 2>/dev/null)
+if ! { [ -n "$log_path" ] && mkdir -p -- "$(dirname -- "$log_path")" &&
+       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+         "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$repo_name" "$branch" "$base" "$head" \
+         "$level" "$audit" "$lines" "$matched_paths" >> "$log_path"; } 2>/dev/null; then
+  printf 'risk-level: 判定ログに追記できません (%s)\n' "$log_path" >&2
+fi
+exit 0
