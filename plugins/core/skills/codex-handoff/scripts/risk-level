@@ -20,7 +20,7 @@ classify_path() {
   local previous='' categories='' reported=' '
 
   case "$filename" in
-    *.md|*.mdx|*.txt|*.rst) return 0 ;;
+    *.md|*.mdx|*.rst) return 0 ;;
   esac
 
   # 語の境目を保ったまま分割し、複合語は隣り合うトークンで照合する。
@@ -33,7 +33,7 @@ classify_path() {
     case "$token" in
       auth|authn|authz|auth[0-9]*|authent*|authoriz*|authoris*|oauth*|\
       login|logout|signin|signup|session|sessions|keychain|password|passwords|jwt|credential|credentials) categories="$categories auth" ;;
-      permission|permissions|role|roles|acl|rbac|policy|policies) categories="$categories permission" ;;
+      permission|permissions|role|roles|acl|rbac) categories="$categories permission" ;;
       billing|payment|payments|purchase|purchases|subscription|subscriptions|checkout|\
       invoice|invoices|storekit|iap|receipt|receipts|paywall|stripe) categories="$categories billing" ;;
       migration|migrations|migrate|delete|deletion|deletes|purge) categories="$categories data" ;;

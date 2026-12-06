@@ -243,6 +243,12 @@ class RiskLevelTests(unittest.TestCase):
             "low", "security-audit: no", "lines: 0",
         ])
 
+    def test_retry_policy_path_alone_is_low_without_audit(self):
+        self.write_file("src/RetryPolicy.swift")
+        self.assertEqual(self.assert_success(self.run_cli("main")), [
+            "low", "security-audit: no", "lines: 1",
+        ])
+
     def test_invoice_boundary_and_receipt_token(self):
         self.write_file("src/CatalogInvoice.swift", "")
         self.write_file("src/ReceiptValidator.swift", "")
@@ -279,10 +285,17 @@ class RiskLevelTests(unittest.TestCase):
             "low", "security-audit: no", "lines: 1",
         ])
 
-        for path in ("README-sync.md", "docs/auth.mdx", "functions/billing.txt", "permissions.rst"):
+        for path in ("README-sync.md", "docs/auth.mdx", "docs/billing.md", "permissions.rst"):
             self.write_file(path)
         self.assertEqual(self.assert_success(self.run_cli("main")), [
             "low", "security-audit: no", "lines: 5",
+        ])
+
+    def test_functions_requirements_path_alone_requires_audit(self):
+        self.write_file("functions/requirements.txt")
+        self.assertEqual(self.assert_success(self.run_cli("main")), [
+            "low", "security-audit: yes", "lines: 1",
+            "path: functions/requirements.txt (functions)",
         ])
 
     def test_untracked_text_can_exceed_line_limit(self):
