@@ -21,7 +21,7 @@ description: gh pr create で PR を作った直後から、マージできる�
    - 2行目は「最初に `cd <worktree の絶対パス>` だけを1回実行してから作業する」
    - PR の URL と番号、リポジトリ、ブランチ、基点ブランチ、worktree の絶対パス、元のペイン（`printenv HERDR_PANE_ID` の出力）
    - 仕様と完了条件の要点・正本の場所、指示ファイルの検証コマンドと通した検証、修正範囲・禁止操作（テスト変更など）・残件
-   - 高リスク領域（認証、権限、データの削除・移動・上書き、同期、課金）に触れるか。触れるなら修正後の fresh-reviewer に `opus`、それ以外は `sonnet` を指定する。
+   - 高リスク領域（認証、権限、データの削除・移動・上書き、同期、課金）に触れるか。core:codex-handoff の scripts/risk-level の1行目が high か、自分で触れると判断したなら修正後の fresh-reviewer に `opus`、それ以外は `sonnet` を指定する。
 2. herdr:codex-in-herdr に従い、`--cwd <メインの作業ツリー>`（`git worktree list` の先頭）でペインを分割し、pane_id を控える。worktree では割らない。Claude Code が起動場所と現在地に `.claude/.cc-writes` を作り直すため、worktree で起動すると片付け後に空フォルダが残る。
 3. `herdr agent start babysit-<リポジトリ名>-<PR 番号> --kind claude --pane <pane_id> -- --model sonnet` で起動する。agent 名は起動中の agent 内で一意、1〜32文字。リポジトリ名は小文字化し、小文字・数字・`-`・`_` 以外は `-` に置き換え、必要なら切り詰める。
 4. `herdr agent prompt <pane_id> "Read <メモの絶対パス> and follow it. Run pr-auto:babysit for PR #<番号>." --wait --until working --timeout 60000` で渡す。起動か引継ぎが失敗したら `herdr agent read <pane_id>` で原因を調べて報告し、元の会話が見張る。
