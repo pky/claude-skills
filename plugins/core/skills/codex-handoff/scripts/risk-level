@@ -1,6 +1,6 @@
 #!/bin/bash
 # 使い方: リポジトリ内で risk-level [<基点>] を実行する（既定は origin/main）。
-# merge-base から作業ツリーまでの変更を集計し、未追跡ファイルはパスだけを照合する。
+# merge-base から作業ツリーまでの変更を集計し、未追跡のテキストファイルも行数に含める。
 # RISK_LEVEL_MAX_LINES は行数の閾値（既定 400）、RISK_LEVEL_LOG は判定ログの保存先。
 set -u
 export LC_ALL=C
@@ -17,38 +17,41 @@ fail() {
 
 classify_path() {
   local path=$1 filename=${1##*/} tokens token category display_path=$1
-  local categories='' reported=' '
+  local previous='' categories='' reported=' '
 
-  # 登録語の複合語はひとまとまりにしてから camelCase と英数字以外の境目で分ける。
+  case "$filename" in
+    *.md|*.mdx|*.txt|*.rst) return 0 ;;
+  esac
+
+  # 語の境目を保ったまま分割し、複合語は隣り合うトークンで照合する。
   tokens=$(sed -E '
-    s/([Ww])[Kk]WebView/\1kwebview/g
-    s/([Ww]eb)View/\1view/g
-    s/([Dd]eep|[Uu]niversal)Link/\1link/g
-    s/([Aa]pp)Links/\1links/g
-    s/([Ss]tore)Kit/\1kit/g
-    s/([Ss]ign)In/\1in/g
-    s/([Ss]ign)Up/\1up/g
-    s/([Ll]og)In/\1in/g
-    s/([Ll]og)Out/\1out/g
-    s/([Kk]ey)Chain/\1chain/g
     s/([A-Z])([A-Z][a-z])/\1 \2/g
     s/([a-z0-9])([A-Z])/\1 \2/g
     s/[^[:alnum:]]+/ /g
   ' <<< "$path")
   for token in $tokens; do
     case "$token" in
-      auth|authn|authz|oauth|authentication|authorization|authorize|login|logout|signin|signup|session|sessions|keychain) categories="$categories auth" ;;
-      permission|permissions|role|roles|acl|rbac) categories="$categories permission" ;;
-      billing|payment|payments|purchase|purchases|subscription|subscriptions|checkout|invoice|invoices|storekit|iap) categories="$categories billing" ;;
+      auth|authn|authz|auth[0-9]*|authent*|authoriz*|authoris*|oauth*|\
+      login|logout|signin|signup|session|sessions|keychain|password|passwords|jwt|credential|credentials) categories="$categories auth" ;;
+      permission|permissions|role|roles|acl|rbac|policy|policies) categories="$categories permission" ;;
+      billing|payment|payments|purchase|purchases|subscription|subscriptions|checkout|\
+      invoice|invoices|storekit|iap|receipt|receipts|paywall|stripe) categories="$categories billing" ;;
       migration|migrations|migrate|delete|deletion|deletes|purge) categories="$categories data" ;;
-      sync|syncing|synchronization|syncer) categories="$categories sync" ;;
+      sync|syncing|synchroniz*|synchronis*|syncer) categories="$categories sync" ;;
       webview|wkwebview) categories="$categories webview" ;;
       deeplink|deeplinks|universallink|universallinks|applinks) categories="$categories deeplink" ;;
     esac
+    case "$previous:$token" in
+      sign:in|sign:up|log:in|log:out|key:chain) categories="$categories auth" ;;
+      store:kit) categories="$categories billing" ;;
+      deep:link|deep:links|universal:link|universal:links|app:links) categories="$categories deeplink" ;;
+      web:view) categories="$categories webview" ;;
+    esac
+    previous=$token
   done
 
   case "$filename" in
-    firestore.rules|storage.rules|database.rules.json) categories="$categories rules" ;;
+    *.rules|database.rules.json) categories="$categories rules" ;;
     *.entitlements) categories="$categories deeplink" ;;
   esac
   case "$filename" in
@@ -100,6 +103,14 @@ if ! git -C "$root" diff --numstat -z --no-ext-diff --no-textconv --find-renames
 fi
 
 lines=0
+while IFS= read -r -d '' path; do
+  file="$root/$path"
+  if [ ! -L "$file" ] && [ -f "$file" ] && grep -Iq . "$file" 2>/dev/null &&
+     count=$(awk 'END { print NR }' "$file" 2>/dev/null); then
+    lines=$(( lines + count ))
+  fi
+done < "$scratch/paths"
+
 while IFS= read -r -d '' record; do
   added=${record%%$'\t'*}
   record=${record#*$'\t'}

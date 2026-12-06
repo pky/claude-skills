@@ -68,7 +68,7 @@ class RiskLevelTests(unittest.TestCase):
         self.write_file("src/OAuthCallback.swift")
 
         self.assertEqual(self.assert_success(self.run_cli("main")), [
-            "high", "security-audit: yes", "lines: 0",
+            "high", "security-audit: yes", "lines: 2",
             "path: src/AudioAuthService.swift (auth)", "path: src/OAuthCallback.swift (auth)",
         ])
 
@@ -81,7 +81,7 @@ class RiskLevelTests(unittest.TestCase):
         self.write_file("src/functions.ts")
 
         self.assertEqual(self.assert_success(self.run_cli("main")), [
-            "low", "security-audit: no", "lines: 4",
+            "low", "security-audit: no", "lines: 6",
         ])
 
     def test_permission_billing_sync_and_migration_paths_are_high(self):
@@ -94,7 +94,7 @@ class RiskLevelTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.write_file(path)
                 self.assertEqual(self.assert_success(self.run_cli("main")), [
-                    "high", f"security-audit: {audit}", "lines: 0",
+                    "high", f"security-audit: {audit}", "lines: 1",
                     f"path: {path} ({category})",
                 ])
                 (self.repo / path).unlink()
@@ -105,7 +105,7 @@ class RiskLevelTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.write_file(path)
                 self.assertEqual(self.assert_success(self.run_cli("main")), [
-                    "high", "security-audit: no", "lines: 0", f"path: {path} (data)",
+                    "high", "security-audit: no", "lines: 1", f"path: {path} (data)",
                 ])
                 (self.repo / path).unlink()
 
@@ -140,7 +140,7 @@ class RiskLevelTests(unittest.TestCase):
 
         self.assertEqual(self.assert_success(self.run_cli(
             cwd=self.repo / "src", RISK_LEVEL_MAX_LINES="3",
-        )), ["high", "security-audit: no", "lines: 4", "size: 4 > 3"])
+        )), ["high", "security-audit: no", "lines: 54", "size: 54 > 3"])
 
     def test_empty_diff_is_low(self):
         self.assertEqual(self.assert_success(self.run_cli("main")), [
@@ -180,7 +180,7 @@ class RiskLevelTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.write_file(path)
                 self.assertEqual(self.assert_success(self.run_cli("main")), [
-                    "high", "security-audit: yes", "lines: 0", f"path: {path} (rules)",
+                    "high", "security-audit: yes", "lines: 1", f"path: {path} (rules)",
                 ])
                 (self.repo / path).unlink()
 
@@ -201,10 +201,8 @@ class RiskLevelTests(unittest.TestCase):
                     blob = self.git("hash-object", "-w", "--stdin", stdin="sample\n")
                     self.git("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
                     self.git("update-index", "--skip-worktree", "--", path)
-                    lines = 1
                 else:
                     self.write_file(path)
-                    lines = 0
 
                 result = self.run_cli(
                     "main", RISK_LEVEL_LOG=str(self.log.with_name(f"audit-{index}.tsv")),
@@ -215,13 +213,83 @@ class RiskLevelTests(unittest.TestCase):
                 )
                 self.assertEqual(found.stdout, "")
                 self.assertEqual(self.assert_success(result), [
-                    "low", "security-audit: yes", f"lines: {lines}", f"path: {path} ({category})",
+                    "low", "security-audit: yes", "lines: 1", f"path: {path} ({category})",
                 ])
 
-    def test_untracked_login_path_is_high_without_counting_its_lines(self):
+    def test_untracked_login_path_is_high_and_counts_its_lines(self):
         self.write_file("src/LoginView.swift", "sample\n" * 401)
         self.assertEqual(self.assert_success(self.run_cli("main")), [
-            "high", "security-audit: yes", "lines: 0", "path: src/LoginView.swift (auth)",
+            "high", "security-audit: yes", "lines: 401", "path: src/LoginView.swift (auth)",
+            "size: 401 > 400",
+        ])
+
+    def test_auth_token_pairs_and_prefixes(self):
+        paths = (
+            "sign-in.tsx", "sign_up_controller.rb", "middleware/authenticate.ts",
+            "Authenticator.swift", "AuthorizedClient.swift", "OAuth2Client.swift",
+            "Auth0Provider.tsx", "PasswordReset.swift",
+        )
+        for path in paths:
+            self.write_file(path, "")
+        self.assertEqual(self.assert_success(self.run_cli("main")), [
+            "high", "security-audit: yes", "lines: 0",
+            *(f"path: {path} (auth)" for path in sorted(paths)),
+        ])
+
+    def test_unrelated_auth_and_sync_words_stay_low(self):
+        for path in ("Authorship.swift", "Authored.swift", "Synchronous.swift"):
+            self.write_file(path, "")
+        self.assertEqual(self.assert_success(self.run_cli("main")), [
+            "low", "security-audit: no", "lines: 0",
+        ])
+
+    def test_invoice_boundary_and_receipt_token(self):
+        self.write_file("src/CatalogInvoice.swift", "")
+        self.write_file("src/ReceiptValidator.swift", "")
+        self.assertEqual(self.assert_success(self.run_cli("main")), [
+            "high", "security-audit: no", "lines: 0",
+            "path: src/CatalogInvoice.swift (billing)", "path: src/ReceiptValidator.swift (billing)",
+        ])
+
+    def test_synchronizer_prefix(self):
+        self.write_file("DataSynchronizer.swift", "")
+        self.assertEqual(self.assert_success(self.run_cli("main")), [
+            "high", "security-audit: no", "lines: 0", "path: DataSynchronizer.swift (sync)",
+        ])
+
+    def test_rules_suffix(self):
+        self.write_file("firestore-prod.rules", "")
+        self.write_file("firestore.staging.rules", "")
+        self.assertEqual(self.assert_success(self.run_cli("main")), [
+            "high", "security-audit: yes", "lines: 0",
+            "path: firestore-prod.rules (rules)", "path: firestore.staging.rules (rules)",
+        ])
+
+    def test_deeplink_and_webview_token_pairs(self):
+        self.write_file("deep_link_handler.dart", "")
+        self.write_file("web_view_page.dart", "")
+        self.assertEqual(self.assert_success(self.run_cli("main")), [
+            "low", "security-audit: yes", "lines: 0",
+            "path: deep_link_handler.dart (deeplink)", "path: web_view_page.dart (webview)",
+        ])
+
+    def test_document_paths_are_excluded_but_lines_are_counted(self):
+        self.write_file("docs/migration-guide.md")
+        self.assertEqual(self.assert_success(self.run_cli("main")), [
+            "low", "security-audit: no", "lines: 1",
+        ])
+
+        for path in ("README-sync.md", "docs/auth.mdx", "functions/billing.txt", "permissions.rst"):
+            self.write_file(path)
+        self.assertEqual(self.assert_success(self.run_cli("main")), [
+            "low", "security-audit: no", "lines: 5",
+        ])
+
+    def test_untracked_text_can_exceed_line_limit(self):
+        self.write_file("src/view.swift", "sample\n" * 400 + "last line")
+        (self.repo / "image.bin").write_bytes(b"binary\x00content\n")
+        self.assertEqual(self.assert_success(self.run_cli("main")), [
+            "high", "security-audit: no", "lines: 401", "size: 401 > 400",
         ])
 
     def test_rename_checks_original_path_and_binary_counts_zero(self):
@@ -251,7 +319,7 @@ class RiskLevelTests(unittest.TestCase):
                 self.assertRegex(timestamp, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
                 self.assertEqual(fields, [
                     "repo", "main", "main", self.git("rev-parse", "--short", "HEAD"),
-                    "high", "yes", "0", "1",
+                    "high", "yes", "1", "1",
                 ])
 
     def test_log_write_failure_warns_without_changing_result(self):
