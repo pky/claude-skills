@@ -57,16 +57,10 @@ python3 <skill>/scripts/check_report.py <保存先>/<名前>.html
 
 ## 5. 公開
 
-Claude Code では share プラグインの `bin/` が PATH に入るので、そのまま打つ。
+skill のディレクトリから絶対パスで打つ。`--agent` は Claude Code なら `claude`、Codex なら `codex`。
 
 ```bash
-html-share publish <保存先>/<名前>.html --agent claude
-```
-
-Codex では skill のディレクトリから打つ。
-
-```bash
-<skill>/../../scripts/html-share publish <保存先>/<名前>.html --agent codex
+<skill>/../../scripts/html-share publish <保存先>/<名前>.html --agent claude
 ```
 
 - Git リポジトリの中では `--project` を付けない（リポジトリ名が案件になる）。外では内容に合う英小文字の案件名を `--project` で渡す
