@@ -193,28 +193,34 @@ class Distribution:
         )
 
 
+def claude_request(record):
+    if record.get("type") != "assistant":
+        return None
+    message = mapping(record.get("message"))
+    usage = message.get("usage")
+    model = message.get("model")
+    if not isinstance(usage, dict) or not isinstance(model, str) or model == "<synthetic>":
+        return None
+    timestamp = record_time(record)
+    if timestamp is None:
+        return None
+    return message.get("id"), model, usage, timestamp
+
+
 def summarize_claude(root, since, until):
     dist = Distribution()
     seen = set()
     for path in session_paths(root, project_layout=True):
         requests = 0
         for record in records(path):
-            kind = record.get("type")
-            if kind == "system" and record.get("subtype") == "compact_boundary":
+            if record.get("type") == "system" and record.get("subtype") == "compact_boundary":
                 timestamp = record_time(record)
                 if timestamp is not None and since <= timestamp < until:
                     dist.compactions += 1
-            if kind != "assistant":
+            request = claude_request(record)
+            if request is None:
                 continue
-            message = mapping(record.get("message"))
-            usage = message.get("usage")
-            model = message.get("model")
-            if not isinstance(usage, dict) or not isinstance(model, str) or model == "<synthetic>":
-                continue
-            timestamp = record_time(record)
-            if timestamp is None:
-                continue
-            message_id = message.get("id")
+            message_id, _, usage, timestamp = request
             if isinstance(message_id, str):
                 if message_id in seen:
                     continue
@@ -227,6 +233,59 @@ def summarize_claude(root, since, until):
         if requests:
             dist.session_requests.append(requests)
     return dist.as_dict()
+
+
+def summarize_claude_cache(root, since, until):
+    writes_by_id = {}
+    best_reads_by_id = {}
+    write_tokens = read_tokens = read_from_writes = 0
+    for path in session_paths(root, project_layout=True):
+        requests = []
+        file_ids = set()
+        for record in records(path):
+            request = claude_request(record)
+            if request is None:
+                continue
+            message_id, model, usage, timestamp = request
+            if not isinstance(message_id, str):
+                message_id = None
+            if message_id in file_ids:
+                continue
+
+            written = token_count(usage.get("cache_creation_input_tokens"))
+            read = token_count(usage.get("cache_read_input_tokens"))
+            counted = message_id not in writes_by_id and since <= timestamp < until
+            if message_id is not None:
+                file_ids.add(message_id)
+                # 期間外の初出も記録し、別ファイルにある複製の集計を防ぐ。
+                writes_by_id.setdefault(message_id, written if counted else 0)
+            if counted:
+                write_tokens += written
+                read_tokens += read
+            requests.append((message_id, model, written, read, counted))
+
+        next_reads = {}
+        for message_id, model, written, read, counted in reversed(requests):
+            read_part = min(written, max(0, next_reads.get(model, read) - read))
+            next_reads[model] = read
+            if not read_part:
+                continue
+            if message_id is None:
+                if counted:
+                    read_from_writes += read_part
+            elif writes_by_id[message_id]:
+                best_reads_by_id[message_id] = max(best_reads_by_id.get(message_id, 0), read_part)
+
+    read_from_writes += sum(
+        min(writes_by_id[message_id], read_part)
+        for message_id, read_part in best_reads_by_id.items()
+    )
+    unread_write_tokens = write_tokens - read_from_writes
+    return dict(
+        write_tokens=write_tokens, read_tokens=read_tokens,
+        unread_write_tokens=unread_write_tokens,
+        unread_write_share=unread_write_tokens / write_tokens if write_tokens else None,
+    )
 
 
 def codex_agent_path(payload):
@@ -308,6 +367,7 @@ def main():
     parser.add_argument("--days", type=int, default=7, help="集計の対象日数（既定は 7 日）")
     parser.add_argument("--since", help="集計の開始時刻（ISO 8601）")
     parser.add_argument("--until", help="集計の終了時刻（ISO 8601）")
+    parser.add_argument("--cache", action="store_true", help="Claude のキャッシュ利用量を集計する")
     parser.add_argument("--claude-root", type=Path)
     parser.add_argument("--codex-root", type=Path, default="~/.codex/sessions")
     args = parser.parse_args()
@@ -332,12 +392,15 @@ def main():
         codex_root = select_root([args.codex_root.expanduser()])
         claude = summarize_claude(claude_root, since, until)
         roles, codex = summarize_codex(codex_root, since, until)
+        result = dict(
+            since=since.isoformat(), until=until.isoformat(), codex_roles=roles,
+            context=dict(claude_main=claude, codex=codex),
+        )
+        if args.cache:
+            result["cache"] = dict(claude_main=summarize_claude_cache(claude_root, since, until))
     except OSError as error:
         parser.error(f"会話記録を読み込めません（{error}）")
-    print(json.dumps(dict(
-        since=since.isoformat(), until=until.isoformat(), codex_roles=roles,
-        context=dict(claude_main=claude, codex=codex),
-    ), indent=2))
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

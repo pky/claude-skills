@@ -15,7 +15,7 @@ description: Claude Code の会話記録（jsonl）を読み、止められた�
 - `gh search prs --author=@me --merged --created ">=<日付>" --json url,closedAt --limit 200` を実行する。日単位の検索で集計期間の境界にある PR も拾うため、`<日付>` には今日から（日数 + 1）日を引いた日付を YYYY-MM-DD で入れる。検索が成功したときだけ Write で出力をセッションの scratchpad に merged.json として保存する。失敗した場合は次へ進み、報告に「自律 merge 率は取れなかった」と1行書く
 - この skill の Base directory にある scripts/retro_extract.py を `python3 -I <Base directory>/scripts/retro_extract.py --days <日数> --merged <merged.json>` で実行し、出力をセッションの scratchpad に retro.json として保存する。`--merged` は今回の検索で merged.json を保存できた場合だけ付ける
 - 終了コードが 0 でなければ、標準エラーをそのまま報告して終える
-- 同じ場所の scripts/context_stats.py を `python3 -I <Base directory>/scripts/context_stats.py --days <日数>` で実行し、出力を scratchpad に context.json として保存する。終了コードが 0 でなければ次へ進み、報告に「token の集計は取れなかった」と1行書く
+- 同じ場所の scripts/context_stats.py を `python3 -I <Base directory>/scripts/context_stats.py --days <日数> --cache` で実行し、出力を scratchpad に context.json として保存する。終了コードが 0 でなければ次へ進み、報告に「token の集計は取れなかった」と1行書く
 
 ## 2. 照合
 
@@ -78,6 +78,7 @@ retro.json の次の項目を読む。
 自律 merge 率   <自律>/<merge 済み>  <修正・追加依頼の代表例1行>
 Codex の token  テスト作成 <M> / 実装 <M> / レビュー <M> / その他 <M>
 大きい文脈の割合 統括 10万以上 <%> 20万以上 <%> / Codex 10万以上 <%> 20万以上 <%>
+キャッシュ      統括 書き込み <M> / 読み出し <M> / 読まれなかった書き込み <%>
 
 → 直す先の案（最大3つ。1行に1つ、変える場所と中身）
 ```
@@ -86,6 +87,7 @@ Codex の token  テスト作成 <M> / 実装 <M> / レビュー <M> / その他
 - 許可の追加で済むものは、自分で案を書かず `/fewer-permission-prompts` を勧める
 - 通常のときは、~/Documents/retro/ にある前回の報告の自律 merge 率と今回の値を並べて書き、前回から足したルールや hook の採否の根拠にする
 - 通常のときは、Codex の token として context.json の codex_roles の tokens を 100 万単位で書く。大きい文脈の割合は context の claude_main（統括の会話）と codex の over_100k_token_share と over_200k_token_share で、要求1回の文脈が10万・20万 token 以上だった要求が使った token の割合を示す。null は「なし」と書く。どちらも前回の報告の値と並べ、テストの書き方や会話の区切り方のルールが効いたかの根拠にする
+- 通常のときは、キャッシュとして context.json の cache の claude_main から write_tokens と read_tokens を 100 万単位で、unread_write_share を % で書く。読まれなかった書き込みは、次の要求に読まれずに終わった書き込み（会話の終わり、期限切れ、圧縮での書き換え）を示す。null は「なし」と書く。前回の報告の値と並べ、割合が上がっていれば、長い文脈のまま終えた会話や、時間を空けて再開した会話がないかを直す先の案の候補にする
 - 全文（各グループの例、照合したルールの場所、判断の理由）は ~/Documents/retro/YYYY-MM-DD-HHMM.md に保存する。診断の全文（2d の表と 2c の一覧）は ~/Documents/retro/YYYY-MM-DD-HHMM-diagnose.md に保存する。前回の値と並べるときは、名前に -diagnose の付かない通常の報告だけを読む
 
 全文を保存したら、html-report skill を呼んで報告を HTML にし、公開する。
