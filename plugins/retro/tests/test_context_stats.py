@@ -197,6 +197,34 @@ class ContextStatsTests(unittest.TestCase):
             over_200k_token_share=400_005 / 500_009,
         ))
 
+    def test_claude_cache_reads_follow_model_and_reused_history(self):
+        self.write_log(self.claude / "project-a/session.jsonl", [
+            assistant("full", timestamp=SINCE, cache_creation_input_tokens=20,
+                      cache_read_input_tokens=10),
+            assistant("partial", cache_creation_input_tokens=30, cache_read_input_tokens=35),
+            assistant("other-model", model="claude-other", cache_read_input_tokens=100),
+            assistant("partial", cache_creation_input_tokens=30, cache_read_input_tokens=95),
+            assistant("after-period", timestamp=UNTIL, cache_creation_input_tokens=200,
+                      cache_read_input_tokens=45),
+            assistant("last", cache_creation_input_tokens=40, cache_read_input_tokens=7),
+        ])
+        copied_request = assistant("copied", cache_creation_input_tokens=50,
+                                   cache_read_input_tokens=5)
+        self.write_log(self.claude / "project-b/original.jsonl", [copied_request])
+        self.write_log(self.claude / "project-c/resumed.jsonl", [
+            copied_request,
+            assistant("resumed-next", cache_read_input_tokens=60),
+        ])
+
+        default = self.extract()
+        self.assertNotIn("cache", default)
+        result = self.extract("--cache")
+        self.assertEqual(result.pop("cache"), dict(claude_main=dict(
+            write_tokens=140, read_tokens=217,
+            unread_write_tokens=60, unread_write_share=60 / 140,
+        )))
+        self.assertEqual(result, default)
+
     def test_missing_empty_and_malformed_logs_return_empty_aggregates(self):
         empty_dist = dict(
             sessions=0, requests=0, tokens=0, compactions=0, max_context=0,
