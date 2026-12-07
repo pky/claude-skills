@@ -30,6 +30,7 @@ Codex に作業を渡す前に、担当範囲と検証方法を決め、引継�
 - Herdr の中（HERDR_ENV=1）では Codex を Herdr のペインで動かす: サイドバーで実行中か完了かが見えるようにするため。裏で codex exec を流してログに書く方式は使わない。手順は herdr:codex-in-herdr スキルに従う
 - 簡単な変更も Codex に出す: 影響が1〜2ファイルで、設計判断もデータ破壊の恐れもないものが対象。1行の修正や文書だけの変更はメインで直す。Fable は使わない
 - Codex の実装は、実装の文脈を持たない fresh-reviewer が差分をレビューし、その指摘を Opus が裁定してから完了とする。fresh-reviewer を呼ぶ前に、作業ツリーで `<この skill の Base directory>/scripts/risk-level <基点>` を1回流す。1行目が high か、高リスク領域に触れると判断した差分なら model に opus、それ以外は sonnet を指定する。スクリプトの low を理由に判断を下げない。2行目が `security-audit: yes` なら security-audit の差分監査の対象にする
+- opus を指定する差分では、fresh-reviewer の委任文に、実装の正しさに加えて設計の前提を問い直させる観点を入れる。認証、データ損失、ロールバック、競合状態、信頼性のどれかで、この設計を選んだこと自体が誤りになる入力や状態を、失敗シナリオ付きで挙げさせる（codex-plugin-cc の adversarial-review にならった）
 - Codex が使用量の上限で動かないときは、回復するまで簡単な変更は Sonnet に戻し、戻したことを報告に1行書く。設計判断を含む実装は回復を待つ
 - Step 完了（GREEN）ごとに Claude が即コミットする: 未コミット成果の滞留時間を最小化する。Codex にはコミットさせず、引継ぎ文の禁止操作に `git add` と `git commit` を入れる（Codex の sandbox は worktree の git 管理フォルダに書けない。理由は worktrunk:worktree-flow）
 
