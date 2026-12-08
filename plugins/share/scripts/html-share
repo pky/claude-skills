@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 from urllib.parse import unquote
+import webbrowser
 
 
 HOST = "127.0.0.1"
@@ -713,6 +714,7 @@ def main():
     serve_args.add_argument("--port", type=parse_port, default=os.environ.get("HTML_SHARE_PORT", "8765"))
     serve_args.add_argument("--content-port", type=parse_port, default=os.environ.get("HTML_SHARE_CONTENT_PORT", "8766"))
     commands.add_parser("ensure", help="サーバーが起動していなければ起動する")
+    commands.add_parser("open", help="報告一覧をブラウザで開く（サーバーが止まっていれば起動する）")
     commands.add_parser("plist", help="launchd 用の設定を標準出力に出す")
     args = parser.parse_args()
     root = Path(os.environ.get("HTML_SHARE_ROOT", "~/Documents/html-share")).expanduser()
@@ -721,12 +723,19 @@ def main():
             publish(root.resolve(), args)
         elif args.command == "serve":
             serve(root.resolve(), args)
-        elif args.command == "ensure":
-            ensure(root.resolve(), parse_port(os.environ.get("HTML_SHARE_PORT", "8765")))
+        elif args.command in ("ensure", "open"):
+            root = root.resolve()
+            port = parse_port(os.environ.get("HTML_SHARE_PORT", "8765"))
+            ensure(root, port)
+            if args.command == "open":
+                url = f"http://{HOST}:{port}/"
+                print(url, flush=True)
+                if not webbrowser.open(url):
+                    raise OSError("ブラウザを開けませんでした")
         else:
             print_plist(os.path.abspath(root))
     except (OSError, ValueError, argparse.ArgumentTypeError) as error:
-        parser.exit(1 if args.command == "ensure" else 2, f"html-share: {error}\n")
+        parser.exit(1 if args.command in ("ensure", "open") else 2, f"html-share: {error}\n")
 
 
 if __name__ == "__main__":

@@ -88,6 +88,21 @@ class ShareTests(unittest.TestCase):
         self.assertEqual(Path(script.replace("${CLAUDE_PLUGIN_ROOT}", str(plugin))), SCRIPT)
         self.assertEqual(command, "ensure")
 
+    def test_open_starts_server_and_opens_listing_url(self):
+        admin, content = self.available_ports()
+        self.env.update(HTML_SHARE_PORT=str(admin), HTML_SHARE_CONTENT_PORT=str(content))
+        browser = self.directory / "record-browser"
+        browser.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> opened-url\n', encoding="utf-8")
+        browser.chmod(0o700)
+        self.env["BROWSER"] = "./record-browser %s"
+
+        result = self.run_cli("open")
+        url_line = f"http://127.0.0.1:{admin}/\n"
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, url_line)
+        self.assertEqual((self.directory / "opened-url").read_text(encoding="utf-8"), url_line)
+        self.assertEqual(self.request(admin, "/")[0], 200)
+
     def run_cli(self, *args, cwd=None):
         return subprocess.run(
             [str(SCRIPT), *map(str, args)],
