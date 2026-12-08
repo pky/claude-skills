@@ -26,7 +26,7 @@ description: ドキュメントや手順書を、外部の資源に頼らない1
 - `<nav id="toc">` の目次。h2 はすべて目次に載せ、h3 は必要なものだけ載せる。見出しには必ず id を付ける
 - `<section id="summary">` の要約。結論を先に、3行前後
 - 見出し下の `<time datetime="YYYY-MM-DD">` の更新日。今日の日付にする
-- `<style>` の `@media print`（印刷と PDF 用）とダーク表示の設定
+- `<style>` の `@media print`（印刷と PDF 用）
 
 手順書は `<ol class="steps">` を使い、各手順に `<div class="check">` の確認方法を付ける。確認方法は、打つコマンドと期待する結果、または画面で見る場所と期待する表示。
 
