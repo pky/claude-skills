@@ -234,6 +234,7 @@ class Page:
     stem: str
     title: str
     created: float
+    published: datetime
 
     @property
     def id(self):
@@ -252,9 +253,10 @@ def load_page(root, project, stem):
         if not isinstance(title, str) or values["project"] != project:
             return None
         created = datetime.fromisoformat(values["created"]).timestamp()
+        published = datetime.fromtimestamp(created).astimezone()
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         return None
-    return Page(project, stem, title, created)
+    return Page(project, stem, title, created, published)
 
 
 def list_projects(root, pins):
@@ -315,15 +317,116 @@ def update_state(root, field, value, enabled=True):
 
 
 STYLES = """
-  body { margin: 2rem auto; max-width: 60rem; padding: 0 1rem; font: 1rem/1.6 system-ui, sans-serif; }
-  h1, h2 { line-height: 1.25; }
-  section { border-top: 1px solid #8886; padding: 1rem 0; }
-  section header { display: flex; align-items: baseline; gap: 1rem; }
-  section h2 { margin: 0; }
-  ul { margin-bottom: 0; padding-left: 1.5rem; }
-  li + li { margin-top: .35rem; }
-  .unread { color: #9d3800; margin-left: .5rem; }
-  iframe { display: block; width: 100%; min-height: 70vh; border: 1px solid #8886; }
+  :root {
+    color-scheme: light;
+    --background: #fff;
+    --text: #1f2328;
+    --muted: #59636e;
+    --line: #d1d9e0;
+    --soft: #f6f8fa;
+    --accent: #0969da;
+    --accent-text: #fff;
+    --note: #ddf4ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", Meiryo, sans-serif;
+    line-height: 1.8;
+    overflow-wrap: anywhere;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .muted, .report-meta { color: var(--muted); font-size: .875rem; }
+
+  .listing { max-width: 60rem; margin: 0 auto; padding: 32px 24px; }
+  .listing-header { margin-bottom: 24px; }
+  .listing-header h1 { margin: 0; font-size: 1.9rem; line-height: 1.4; }
+  .listing-header p { margin: 4px 0 0; }
+  .listing-header [role="status"]:empty { margin: 0; }
+  .project-card {
+    margin: 0 0 16px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--background);
+  }
+  .project-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+    border-radius: 7px 7px 0 0;
+    background: var(--soft);
+  }
+  .project-heading { flex: 1; min-width: 0; }
+  .project-heading h2 { margin: 0; font-size: 1.05rem; line-height: 1.4; }
+  .pin-button {
+    flex: none;
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--background);
+    color: var(--text);
+    font: inherit;
+    font-size: .875rem;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .pin-button[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-text);
+  }
+  .project-reports { margin: 0; padding: 0; list-style: none; }
+  .report-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--line);
+  }
+  .report-row > a, .report-heading { min-width: 0; }
+  .report-row.is-unread > a { font-weight: 700; }
+  .report-meta { display: flex; flex: none; gap: 8px; align-items: baseline; }
+  .unread {
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--note);
+    color: var(--accent);
+    font-size: .75rem;
+    font-weight: 700;
+  }
+  .empty { padding: 16px; }
+
+  .report-view { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+  .view-bar {
+    position: sticky;
+    top: 0;
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 16px;
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--line);
+    background: var(--soft);
+  }
+  .view-bar > a { flex: none; white-space: nowrap; }
+  .report-title { font-weight: 700; }
+  .report-title, .report-project { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .report-view iframe { display: block; flex: 1; min-height: 0; width: 100%; border: 0; }
+
+  @media (max-width: 600px) {
+    .listing { padding: 20px 12px; }
+    .listing-header { margin-bottom: 16px; }
+    .project-header, .report-row { padding: 8px 12px; }
+    .report-row { flex-direction: column; align-items: flex-start; gap: 2px; }
+    .view-bar { gap: 12px; padding-inline: 12px; }
+  }
 """
 
 PIN_SCRIPT = """
@@ -351,38 +454,64 @@ PIN_SCRIPT = """
 def document(title, body):
     return f"""<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title><style>{STYLES}</style></head><body>{body}</body></html>
+<title>{escape(title)}</title><style>{STYLES}</style></head><body>{body}</body></html>
 """.encode("utf-8")
+
+
+def published_time(published):
+    return f'<time datetime="{published.isoformat(timespec="seconds")}">{published:%Y-%m-%d %H:%M}</time>'
 
 
 def listing(root):
     state, _ = load_state(root)
     pins = set(state["pins"])
     read = set(state["read"])
+    projects = list_projects(root, pins)
     sections = []
-    for pages in list_projects(root, pins):
+    for pages in projects:
         project = pages[0].project
         escaped_project = escape(project)
         pinned = project in pins
-        button = "ピン留めを解除" if pinned else "ピン留め"
+        button = "ピン留め中" if pinned else "ピン留め"
         pressed = "true" if pinned else "false"
         items = []
         for page in pages:
-            unread = ' <span class="unread">未読</span>' if page.id not in read else ""
-            items.append(f'<li><a href="/view/{escape(page.id)}">{escape(page.title)}</a>{unread}</li>')
+            unread = page.id not in read
+            row_class = "report-row is-unread" if unread else "report-row"
+            badge = '<span class="unread">未読</span>' if unread else ""
+            items.append(
+                f'<li class="{row_class}"><a href="/view/{escape(page.id)}">{escape(page.title)}</a>'
+                f'<div class="report-meta">{published_time(page.published)}{badge}</div></li>'
+            )
         sections.append(
-            f'<section><header><h2>{escaped_project}</h2>'
-            f'<button type="button" data-project="{escaped_project}" aria-pressed="{pressed}">{button}</button>'
-            f'</header><ul>{"".join(items)}</ul></section>'
+            f'<section class="project-card"><header class="project-header">'
+            f'<div class="project-heading"><h2>{escaped_project}</h2><span class="muted">{len(pages)} 件</span></div>'
+            f'<button class="pin-button" type="button" data-project="{escaped_project}" '
+            f'aria-pressed="{pressed}">{button}</button></header>'
+            f'<ul class="project-reports">{"".join(items)}</ul></section>'
         )
-    body = "".join(sections) or "<p>公開された報告はありません。</p>"
-    return document("報告一覧", f'<h1>報告一覧</h1><p role="status"></p>{body}<script type="module">{PIN_SCRIPT}</script>')
+    body = "".join(sections) or '<p class="project-card empty">公開された報告はありません。</p>'
+    total = sum(len(pages) for pages in projects)
+    return document(
+        "報告一覧",
+        f'<main class="listing"><header class="listing-header"><h1>報告一覧</h1>'
+        f'<p class="muted">{len(projects)} 案件 / {total} 件</p><p role="status"></p>'
+        f'</header>{body}</main><script type="module">{PIN_SCRIPT}</script>',
+    )
 
 
 def view(page, content_port):
     title = escape(page.title)
+    project = escape(page.project)
     url = f"http://{HOST}:{content_port}/p/{escape(page.id)}.html"
-    return document(title, f'<a href="/">一覧に戻る</a><h1>{title}</h1><iframe src="{url}" sandbox="{REPORT_SANDBOX}" allow="clipboard-write" title="{title}"></iframe>')
+    return document(
+        page.title,
+        f'<main class="report-view"><header class="view-bar"><a href="/">← 一覧</a>'
+        f'<div class="report-heading"><div class="report-title" title="{title}">{title}</div>'
+        f'<div class="report-meta"><span class="report-project" title="{project}">{project}</span>'
+        f'{published_time(page.published)}</div></div></header>'
+        f'<iframe src="{url}" sandbox="{REPORT_SANDBOX}" allow="clipboard-write" title="{title}"></iframe></main>',
+    )
 
 
 class ShareHandler(BaseHTTPRequestHandler):
