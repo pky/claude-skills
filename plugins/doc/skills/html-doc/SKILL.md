@@ -62,8 +62,8 @@ description: ドキュメントや手順書を、外部の資源に頼らない1
 
 ## 6. 1ファイルにまとめる
 
-画像を data URI にして完成のファイルに埋め込む。埋め込みのスクリプトは html-report skill にある。`<report>` は html-report skill を呼んで得たそのディレクトリ、`<保存先>` は 1 で決めたフォルダ。どちらも絶対パスで書く。
-`inline_images.py` は PNG の `<img>` をインラインの `<svg>` に置き換える。html-report skill が見つからないとき（share プラグインが入っていない）は図を入れずに書き、下書きをそのまま `<名前>.html` に写して、完了報告にそのことを書く。
+画像を data URI にして完成のファイルに埋め込む。埋め込みのスクリプトは html-report skill にある。`<skill>` はこの skill のディレクトリ、`<report>` は html-report skill を呼んで得たそのディレクトリ、`<保存先>` は 1 で決めたフォルダ。どれも絶対パスで書く。
+`inline_images.py` は PNG の `<img>` をインラインの `<svg>` に置き換える。html-report skill が見つからないとき（share プラグインが入っていない）は、下書きから `<figure>` を要素ごと消して図を入れずに書き、下書きをそのまま `<名前>.html` に写して、完了報告にそのことを書く。
 
 ```bash
 python3 <report>/scripts/inline_images.py <保存先>/<名前>.draft.html <保存先>/<名前>.html
