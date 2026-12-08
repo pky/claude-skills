@@ -16,13 +16,14 @@ description: 利用者への報告（調査結果、レビュー結果、選ん�
 - 同じフォルダに次のファイルを置く。以下 `<名前>` と書く
   - 下書き: `<名前>.draft.html`。書くのも直すのもこのファイル
   - 完成: `<名前>.html`。5 で下書きから作る。手で直さない
-  - 図: `<名前>-fig1.png` と `<名前>-fig1.diagram.html`。2枚目からは fig2、fig3
+  - 図: `<名前>-fig1.svg` と `<名前>-fig1.diagram.html`。2枚目からは fig2、fig3
 - リポジトリの中には置かない
 
 ## 2. 雛形から書く
 
 `<skill>/assets/template.html` を `<名前>.draft.html` として保存先に写して、中身を書き換える。雛形の文例と仮置きの図（透明の GIF）は、すべて本文と 3 で作った図に置き換えるか消す。使わない部品は要素ごと消す。次は消さない。
 
+- 題の下の `<time datetime="YYYY-MM-DD">` の作成日。今日の日付にする
 - `<section id="summary">` の結論。3行前後で、読み手が最初に知るべきことから書く
 - 画面の下のコピーの欄（`#copy`、`#copy-status`、`#copy-output`）と `<script>`
 
@@ -51,13 +52,12 @@ description: 利用者への報告（調査結果、レビュー結果、選ん�
 ## 3. 図
 
 - 次の内容は、文章だけで書かずに図にする: 処理や作業の流れ、状態の移り変わり、部品やサービスのつながり、修正前後で構造が変わるもの、出来事の順序、数値の比較。ほかの内容も、関係を文章で3文以上かけて説明しているなら図にする
-- 図は種類で skill を分けて呼ぶ。ここで手順を書き写さず、呼んだ skill の手順に従う
-  - 製品やサービスのロゴを並べる構成図（技術スタック、インフラ、サービスのつながり）: stack-diagram skill
-  - それ以外の図（シーケンス、フローチャート、状態遷移、タイムライン、棒グラフなど）: diagram-design skill
-- diagram-design ではシステムフォントを指定し、Google Fonts を読み込ませない。スタイルガイドの初回確認では既定の見た目のまま進める
+- 図は diagram-design skill を呼んで作る。ここで手順を書き写さず、呼んだ skill の手順に従う。ロゴを並べる構成図も diagram-design の構成図（Architecture）で描く。stack-diagram は PNG の書き出しに Playwright が要るので使わない
+- diagram-design ではシステムフォントを指定し、Google Fonts を読み込ませない。スタイルガイドの初回確認では「既定のまま」を選び、共有のスタイルガイドは書き換えない。そのうえで、出力の HTML の既定の色を次のとおり雛形の配色に置き換えるよう指定する: `#f5f5f5` → `#ffffff`、`#2d3142` → `#1f2328`、`#4f5d75` → `#59636e`、`#bfc0c0` → `#d1d9e0`、`#bf4520`（こげ茶の強調）と `#2e5aa8` → `#0969da`、`rgba(45,49,66,` → `rgba(31,35,40,`、`rgba(191,69,32,` → `rgba(9,105,218,`
+- 書き出した SVG に `bf4520` と `191,69,32` が残っていないことを grep で確かめる。残っていれば diagram.html を直して書き出し直す
 - 図の中の文字にも 2 の「文章」の決まりを当てる。日本語の図は `lang="ja"` にする
-- 呼んだ skill の出力の HTML を `<名前>-fig1.diagram.html` として保存し、その skill の書き出し手順でライトの PNG を1枚だけ `<名前>-fig1.png` に書き出す。図を直すときは diagram.html を直して PNG を作り直す
-- 下書きの `<figure>` に `<img src="<名前>-fig1.png">` と書く。srcset は使わない。各図に、内容が分かる `alt` と `<figcaption>`（「図1 〜」）を付ける
+- 呼んだ skill の出力の HTML を `<名前>-fig1.diagram.html` として保存し、その skill の SVG の書き出し手順（システムフォントの指定を付ける）で `<名前>-fig1.svg` に書き出す。PNG には書き出さない。図を直すときは diagram.html を直して SVG を作り直す
+- 下書きの `<figure>` に `<img src="<名前>-fig1.svg">` と書く。srcset は使わない。各図に、内容が分かる `alt` と `<figcaption>`（「図1 〜」）を付ける
 
 ## 4. 推敲
 
@@ -65,7 +65,7 @@ description: 利用者への報告（調査結果、レビュー結果、選ん�
 
 ## 5. 1ファイルにまとめる
 
-下書きの PNG をインラインの `<svg>` に埋め込み、完成のファイルを作る。図がないときも打つ（下書きがそのまま写る）。
+下書きの図の SVG を data URI にして埋め込み、完成のファイルを作る。図がないときも打つ（下書きがそのまま写る）。
 
 ```bash
 python3 <skill>/scripts/inline_images.py <保存先>/<名前>.draft.html <保存先>/<名前>.html
@@ -77,7 +77,7 @@ python3 <skill>/scripts/inline_images.py <保存先>/<名前>.draft.html <保存
 python3 <skill>/scripts/check_report.py <保存先>/<名前>.html
 ```
 
-`FAIL:` が出たら下書きを直し、5 から打ち直す。完成のファイルは直さない（5 で上書きされる）。埋め込まれずに残った PNG の `<img>` も外部参照として `FAIL` になる。`PASS` が出るまで公開しない。
+`FAIL:` が出たら下書きを直し、5 から打ち直す。完成のファイルは直さない（5 で上書きされる）。埋め込まれずに残った図の `<img>` も外部参照として `FAIL` になる。`PASS` が出るまで公開しない。
 
 ## 7. 公開
 
@@ -100,6 +100,6 @@ skill のディレクトリから絶対パスで打つ。`--agent` は Claude Co
 ## 完了条件
 
 - check_report.py が `PASS` を出す
-- 3 に当たる内容は図にし、stack-diagram か diagram-design の PNG をインラインの `<svg>` で埋め込んでいる
+- 3 に当たる内容は図にし、diagram-design の SVG を data URI で埋め込んでいる。図に `bf4520` と `191,69,32` が残っていない
 - yomiyasu で推敲した
 - html-share publish が URL を出し、チャットに結論と URL を返した
