@@ -1,14 +1,14 @@
 import contextlib
+import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
 import signal
 import socket
-import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -149,8 +149,14 @@ class ShareTests(unittest.TestCase):
     @contextlib.contextmanager
     def serve(self, ports=None):
         admin, content = ports or self.available_ports()
+        command = [str(SCRIPT), "serve", "--port", str(admin), "--content-port", str(content)]
+        with self.running_http_server(command, (admin, content)):
+            yield admin, content
+
+    @contextlib.contextmanager
+    def running_http_server(self, command, ports):
         with subprocess.Popen(
-            [str(SCRIPT), "serve", "--port", str(admin), "--content-port", str(content)],
+            command,
             cwd=self.directory,
             env=self.env,
             stdout=subprocess.DEVNULL,
@@ -163,14 +169,14 @@ class ShareTests(unittest.TestCase):
                     if process.poll() is not None:
                         self.fail(f"serve が起動できませんでした\n{process.stderr.read()}")
                     try:
-                        self.request(admin, "/")
-                        self.request(content, "/")
+                        for port in ports:
+                            self.request(port, "/")
                         break
                     except ConnectionRefusedError:
                         if time.monotonic() >= deadline:
                             self.fail("serve の起動がタイムアウトしました")
                         time.sleep(0.01)
-                yield admin, content
+                yield process
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -336,30 +342,26 @@ class ShareTests(unittest.TestCase):
                     self.assertNotIn(title, body)
                     self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", body)
 
-    def test_plist_passes_plutil_lint(self):
+    def test_plist_is_rejected(self):
         result = self.run_cli("plist")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        path = self.directory / "share.plist"
-        path.write_text(result.stdout, encoding="utf-8")
-        lint = subprocess.run(["plutil", "-lint", str(path)], capture_output=True, text=True, timeout=10)
-        self.assertEqual(lint.returncode, 0, lint.stdout + lint.stderr)
-        plist = plistlib.loads(result.stdout.encode("utf-8"))
-        self.assertEqual(plist["Label"], "com.pky.html-share")
-        python, script, command = plist["ProgramArguments"]
-        self.assertTrue(Path(python).is_absolute())
-        self.assertTrue(Path(python).is_file())
-        self.assertEqual(Path(script), self.root.resolve() / ".bin" / "html-share")
-        self.assertEqual(command, "serve")
-        self.assertTrue(plist["RunAtLoad"])
-        self.assertTrue(plist["KeepAlive"])
-        self.assertEqual(plist["EnvironmentVariables"]["HTML_SHARE_ROOT"], str(self.root))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("invalid choice: 'plist'", result.stderr)
+        self.assertFalse((self.root / ".bin").exists())
 
-    def launch_copy_commands(self):
-        browser = self.directory / "record-browser"
-        browser.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> opened-url\n', encoding="utf-8")
-        browser.chmod(0o700)
-        self.env["BROWSER"] = "./record-browser %s"
-        return [("ensure",), ("open",), ("plist",)]
+    def test_ensure_does_not_create_bin(self):
+        admin, content = self.available_ports()
+        self.env.update(HTML_SHARE_PORT=str(admin), HTML_SHARE_CONTENT_PORT=str(content))
+        result = self.run_cli("ensure")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / ".bin").exists(), "ensure が .bin を作成しました")
+
+    def test_open_does_not_create_bin(self):
+        admin, content = self.available_ports()
+        self.env.update(HTML_SHARE_PORT=str(admin), HTML_SHARE_CONTENT_PORT=str(content))
+        self.env["BROWSER"] = "true %s"
+        result = self.run_cli("open")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / ".bin").exists(), "open が .bin を作成しました")
 
     def test_publish_does_not_create_launch_copy(self):
         admin, content = self.available_ports()
@@ -368,68 +370,58 @@ class ShareTests(unittest.TestCase):
         self.publish()
         self.assertNotIn(".bin", [entry.name for entry in self.root.iterdir()])
 
-    def test_commands_create_and_refresh_launch_copy(self):
-        target = self.root.resolve() / ".bin" / "html-share"
-        source = SCRIPT.read_bytes()
-        alias = self.directory / "share-link"
-        alias.symlink_to(self.root, target_is_directory=True)
-        self.env["HTML_SHARE_ROOT"] = alias.name
-        with self.serve() as (admin, content):
-            self.env.update(HTML_SHARE_PORT=str(admin), HTML_SHARE_CONTENT_PORT=str(content))
-            for args in self.launch_copy_commands():
-                if target.parent.exists():
-                    target.parent.rename(self.directory / f"previous-bin-{args[0]}")
-                for stale in (False, True):
-                    with self.subTest(command=args[0], stale=stale):
-                        if stale:
-                            target.parent.mkdir(parents=True, exist_ok=True)
-                            target.write_bytes(b"stale script\n")
-                            target.chmod(0o600)
-                        result = self.run_cli(*args)
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertTrue(target.is_file(), f"{target} が作成されませんでした")
-                        self.assertEqual(target.read_bytes(), source, f"{target} の内容が更新されませんでした")
-                        self.assertTrue(target.stat().st_mode & stat.S_IXUSR)
-                        if args[0] == "plist":
-                            plist = plistlib.loads(result.stdout.encode("utf-8"))
-                            self.assertEqual(Path(plist["ProgramArguments"][1]), target)
-
-    def test_commands_fail_when_launch_copy_cannot_be_written(self):
+    def test_ensure_replaces_an_old_server(self):
         admin, content = self.available_ports()
         self.env.update(HTML_SHARE_PORT=str(admin), HTML_SHARE_CONTENT_PORT=str(content))
-        self.root.mkdir()
-        blocked = self.root / ".bin"
-        blocked.write_text("通常ファイル", encoding="utf-8")
-        target = self.root.resolve() / ".bin" / "html-share"
-        for args in self.launch_copy_commands():
-            with self.subTest(command=args[0]):
-                result = self.run_cli(*args)
-                self.assertNotEqual(result.returncode, 0, f"{target} に書けない状態で成功しました")
-                self.assertIn(str(target), result.stderr)
+        script_bytes = SCRIPT.read_bytes()
+        old_script = self.directory / SCRIPT.name
+        old_script.write_bytes(script_bytes + "\n# 旧版のテスト用コメント\n".encode("utf-8"))
+        old_script.chmod(0o700)
+        old_mtime = SCRIPT.stat().st_mtime_ns - 10**9
+        os.utime(old_script, ns=(old_mtime, old_mtime))
+        command = [str(old_script), "serve", "--port", str(admin), "--content-port", str(content)]
 
-    def test_launch_copy_is_hidden_from_http(self):
-        result = self.run_cli("plist")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        binary_dir = self.root / ".bin"
-        target = binary_dir / "html-share"
-        with self.subTest("起動用コピーの作成"):
-            self.assertTrue(target.is_file(), f"{target} が作成されませんでした")
-
-        binary_dir.mkdir(parents=True, exist_ok=True)
-        title = "非公開ディレクトリ内の報告"
-        target.with_suffix(".html").write_text(f"<title>{title}</title>", encoding="utf-8")
-        target.with_suffix(".json").write_text(json.dumps({
-            "title": title, "project": ".bin", "created": "2026-01-01T10:00:00+00:00",
-        }), encoding="utf-8")
-        with self.serve() as (admin, content):
-            status, listing = self.request(admin, "/")
+        with self.running_http_server(command, (admin, content)) as old_server:
+            result = self.run_cli("ensure")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            try:
+                old_server.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.fail("ensure が成功した後も旧版サーバーが終了しませんでした")
+            status, headers = self.get_response_headers(admin, "/")
             self.assertEqual(status, 200)
-            self.assertNotIn(".bin", listing)
-            self.assertNotIn(title, listing)
-            for port, path in [(admin, "/view/.bin/html-share"),
-                               (content, "/p/.bin/html-share.html"), (content, "/.bin/html-share")]:
-                with self.subTest(path=path):
-                    self.assertEqual(self.request(port, path)[0], 404)
+            self.assertEqual(headers.get("X-HTML-Share-Version"), hashlib.sha256(script_bytes).hexdigest())
+
+    def test_ensure_leaves_a_newer_server_running(self):
+        admin, content = self.available_ports()
+        self.env.update(HTML_SHARE_PORT=str(admin), HTML_SHARE_CONTENT_PORT=str(content))
+        newer_bytes = SCRIPT.read_bytes() + "\n# 新版のテスト用コメント\n".encode("utf-8")
+        newer_script = self.directory / SCRIPT.name
+        newer_script.write_bytes(newer_bytes)
+        newer_script.chmod(0o700)
+        newer_mtime = SCRIPT.stat().st_mtime_ns + 10**9
+        os.utime(newer_script, ns=(newer_mtime, newer_mtime))
+        command = [str(newer_script), "serve", "--port", str(admin), "--content-port", str(content)]
+
+        with self.running_http_server(command, (admin, content)) as newer_server:
+            result = self.run_cli("ensure")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIsNone(newer_server.poll(), "ensure が新版サーバーを終了しました")
+            status, headers = self.get_response_headers(admin, "/")
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("X-HTML-Share-Version"), hashlib.sha256(newer_bytes).hexdigest())
+
+    def test_ensure_leaves_an_unrelated_http_server_running(self):
+        admin, content = self.available_ports()
+        self.env.update(HTML_SHARE_PORT=str(admin), HTML_SHARE_CONTENT_PORT=str(content))
+        command = [sys.executable, "-m", "http.server", str(admin), "--bind", "127.0.0.1"]
+
+        with self.running_http_server(command, (admin,)) as other_server:
+            result = self.run_cli("ensure")
+            self.assertIsNone(other_server.poll(), "ensure が別の HTTP サーバーを終了しました")
+            self.assertEqual(self.request(admin, "/")[0], 200)
+            self.assertNotEqual(result.returncode, 0, "管理ポートが使用中でも ensure が成功しました")
+            self.assertIn(str(admin), result.stderr)
 
     def test_both_ports_reject_untrusted_host(self):
         view_path = urlsplit(self.publish()).path
@@ -459,6 +451,17 @@ class ShareTests(unittest.TestCase):
             response = client.getresponse()
             response.read()
             return response.status, response.headers
+
+    def test_admin_responses_include_script_version(self):
+        version = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+        installed = str(SCRIPT.stat().st_mtime_ns)
+        with self.serve() as (admin, _):
+            for path, expected in [("/", 200), ("/missing", 404)]:
+                with self.subTest(path=path):
+                    status, headers = self.get_response_headers(admin, path)
+                    self.assertEqual(status, expected)
+                    self.assertEqual(headers.get("X-HTML-Share-Version"), version)
+                    self.assertEqual(headers.get("X-HTML-Share-Installed"), installed)
 
     def test_reports_have_opaque_origins_in_direct_and_embedded_views(self):
         view_path = urlsplit(self.publish()).path
