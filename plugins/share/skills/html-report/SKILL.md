@@ -23,6 +23,7 @@ description: 利用者への報告（調査結果、レビュー結果、選ん�
 
 `<skill>/assets/template.html` を `<名前>.draft.html` として保存先に写して、中身を書き換える。雛形の文例と仮置きの図（透明の GIF）は、すべて本文と 3 で作った図に置き換えるか消す。使わない部品は要素ごと消す。次は消さない。
 
+- 題の下の `<time datetime="YYYY-MM-DD">` の作成日。今日の日付にする
 - `<section id="summary">` の結論。3行前後で、読み手が最初に知るべきことから書く
 - 画面の下のコピーの欄（`#copy`、`#copy-status`、`#copy-output`）と `<script>`
 
