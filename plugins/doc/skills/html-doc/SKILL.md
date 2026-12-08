@@ -1,6 +1,6 @@
 ---
 name: html-doc
-description: ドキュメントや手順書を、外部の資源に頼らない1枚の HTML で作る。目次、要約、更新日、印刷用のスタイルを入れ、図は stack-diagram か diagram-design で作り、日本語は yomiyasu で推敲し、html-share で公開して URL を返す。ドキュメント、手順書、設計資料、説明資料、まとめを作ってと頼まれたときに使う。README や AGENTS.md などリポジトリの Markdown を直すときは使わない。
+description: ドキュメントや手順書を、外部の資源に頼らない1枚の HTML で作る。目次、要約、更新日、印刷用のスタイルを入れ、図は diagram-design で作って SVG で埋め込み、日本語は yomiyasu で推敲し、html-share で公開して URL を返す。ドキュメント、手順書、設計資料、説明資料、まとめを作ってと頼まれたときに使う。README や AGENTS.md などリポジトリの Markdown を直すときは使わない。
 ---
 
 # html-doc
@@ -15,7 +15,7 @@ description: ドキュメントや手順書を、外部の資源に頼らない1
 - 同じフォルダに次のファイルを置く
   - 下書き: `<名前>.draft.html`。書くのも直すのもこのファイル
   - 完成: `<名前>.html`。6 で下書きから作る。手で直さない
-  - 図: `<名前>-fig1.svg`（diagram-design）か `<名前>-fig1.png`（stack-diagram）と、`<名前>-fig1.diagram.html`（その skill の出力の HTML）。2枚目からは fig2、fig3
+  - 図: `<名前>-fig1.svg` と `<名前>-fig1.diagram.html`（diagram-design の出力の HTML）。2枚目からは fig2、fig3
 - 書き始める前に、同じ名前のファイルがあれば上書きしてよいか利用者に確かめる。自分がこの作業で作ったファイルを 6 と 7 の繰り返しで上書きするときは確かめない
 - リポジトリの中には置かない
 
@@ -47,13 +47,12 @@ description: ドキュメントや手順書を、外部の資源に頼らない1
 
 ## 4. 図
 
-- 図は種類で skill を分けて呼ぶ。ここで手順を書き写さず、呼んだ skill の手順に従う
-  - 製品やサービスのロゴを並べる構成図（技術スタック、インフラ、サービスのつながり）: stack-diagram skill
-  - それ以外の図（シーケンス、フローチャート、状態遷移、ER、タイムライン、スイムレーンなど）: diagram-design skill
-- diagram-design ではシステムフォントを指定し、Google Fonts を読み込ませない。スタイルガイドの初回確認では既定の見た目を選び、色だけを雛形の配色に替えるよう指定する: 背景 `#ffffff`、文字と枠 `#1f2328`、補助の文字と矢印 `#59636e`、罫線 `#d1d9e0`、強調 `#0969da`。既定の強調色（こげ茶の `#bf4520`）は使わない
+- 図は diagram-design skill を呼んで作る（シーケンス、フローチャート、状態遷移、ER、タイムライン、スイムレーン、構成図など）。ここで手順を書き写さず、呼んだ skill の手順に従う。ロゴを並べる構成図も diagram-design の構成図（Architecture）で描く。stack-diagram は SVG に書き出せないので使わない
+- diagram-design ではシステムフォントを指定し、Google Fonts を読み込ませない。スタイルガイドの初回確認では「既定のまま」を選び、共有のスタイルガイドは書き換えない。そのうえで、出力の HTML の既定の色を次のとおり雛形の配色に置き換えるよう指定する: `#f5f5f5` → `#ffffff`、`#2d3142` → `#1f2328`、`#4f5d75` → `#59636e`、`#bfc0c0` → `#d1d9e0`、`#bf4520`（こげ茶の強調）と `#2e5aa8` → `#0969da`、`rgba(45,49,66,` → `rgba(31,35,40,`、`rgba(191,69,32,` → `rgba(9,105,218,`
+- 書き出した SVG に `bf4520` と `191,69,32` が残っていないことを grep で確かめる。残っていれば diagram.html を直して書き出し直す
 - 図の中の文字にも 3 の決まりを当てる。日本語の図は `lang="ja"` にする
-- 呼んだ skill の出力の HTML を `<名前>-fig1.diagram.html` として保存する。diagram-design の図は、その skill の SVG の書き出し手順（システムフォントの指定を付ける）で `<名前>-fig1.svg` に書き出す。stack-diagram の図は、その skill の書き出し手順でライトの PNG を1枚だけ `<名前>-fig1.png` に書き出す（Playwright が要る）。図を直すときは diagram.html を直して書き出し直す
-- 下書きの `<figure>` に `<img src="<名前>-fig1.svg">`（stack-diagram なら `.png`）と書く。srcset は使わない。6 で SVG は data URI の `<img>` に、PNG はインラインの `<svg>` 内の `<image>` に埋め込む
+- 出力の HTML を `<名前>-fig1.diagram.html` として保存し、diagram-design の SVG の書き出し手順（システムフォントの指定を付ける）で `<名前>-fig1.svg` に書き出す。PNG には書き出さない。図を直すときは diagram.html を直して SVG を作り直す
+- 下書きの `<figure>` に `<img src="<名前>-fig1.svg">` と書く。srcset は使わない。6 で SVG を data URI にして埋め込む
 - 各図に `<figcaption>`（「図1 〜」）と、内容が分かる `alt` を付ける
 
 ## 5. 推敲
@@ -63,7 +62,7 @@ description: ドキュメントや手順書を、外部の資源に頼らない1
 ## 6. 1ファイルにまとめる
 
 画像を data URI にして完成のファイルに埋め込む。埋め込みのスクリプトは html-report skill にある。`<skill>` はこの skill のディレクトリ、`<report>` は html-report skill を呼んで得たそのディレクトリ、`<保存先>` は 1 で決めたフォルダ。どれも絶対パスで書く。
-`inline_images.py` は SVG の `<img>` を data URI に、PNG の `<img>` をインラインの `<svg>` に置き換える。html-report skill が見つからないとき（share プラグインが入っていない）は、下書きから `<figure>` を要素ごと消して図を入れずに書き、下書きをそのまま `<名前>.html` に写して、完了報告にそのことを書く。
+`inline_images.py` は図の `<img>` の src を data URI に置き換える。html-report skill が見つからないとき（share プラグインが入っていない）は、下書きから `<figure>` を要素ごと消して図を入れずに書き、下書きをそのまま `<名前>.html` に写して、完了報告にそのことを書く。
 
 ```bash
 python3 <report>/scripts/inline_images.py <保存先>/<名前>.draft.html <保存先>/<名前>.html
@@ -78,7 +77,7 @@ python3 <skill>/scripts/check_doc.py <保存先>/<名前>.html
 ```
 
 `FAIL:` の行が違反の場所と前後の文字を示す。FAIL が出たら下書きを直し、6 から打ち直す。完成のファイルは直さない（6 で上書きされる）。`PASS` が出るまで繰り返し、検査を通さずに完了としない。
-完成の HTML に PNG の `<img>` が残っている場合は `check_doc.py` が `FAIL` を出す。
+完成の HTML に、埋め込まれずに残った図の `<img>` か PNG の `<img>` があると `check_doc.py` が `FAIL` を出す。
 
 ## 8. 公開
 
@@ -87,7 +86,7 @@ python3 <skill>/scripts/check_doc.py <保存先>/<名前>.html
 ## 完了条件
 
 - 保存先に1枚の HTML があり、check_doc.py が `PASS` を出す
-- 図があるときは diagram-design の SVG か stack-diagram の PNG を埋め込んでいる。diagram-design の図に `#bf4520` が残っていない
+- 図があるときは diagram-design の SVG を data URI で埋め込んでいる。図に `bf4520` と `191,69,32` が残っていない
 - yomiyasu で推敲した
 - html-share publish が URL を出した（share プラグインがないときを除く）
 
@@ -96,5 +95,5 @@ python3 <skill>/scripts/check_doc.py <保存先>/<名前>.html
 - 文書の URL（html-share publish の出力）
 - 保存先の絶対パス
 - check_doc.py の結果
-- 図の数と、図ごとに使った skill（stack-diagram か diagram-design）
+- 図の数
 - 公開しなかったときだけ、ブラウザで開くコマンド（`open <名前>.html` の絶対パス）。sandbox では open が使えないため、利用者に打ってもらう
