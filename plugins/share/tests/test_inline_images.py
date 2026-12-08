@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 import zlib
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/html-doc/scripts/inline_images.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/html-report/scripts/inline_images.py"
 
 
 def png_bytes(width=3, height=2):
