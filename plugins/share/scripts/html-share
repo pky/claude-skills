@@ -234,6 +234,7 @@ class Page:
     stem: str
     title: str
     created: float
+    published: datetime
 
     @property
     def id(self):
@@ -252,9 +253,10 @@ def load_page(root, project, stem):
         if not isinstance(title, str) or values["project"] != project:
             return None
         created = datetime.fromisoformat(values["created"]).timestamp()
+        published = datetime.fromtimestamp(created).astimezone()
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         return None
-    return Page(project, stem, title, created)
+    return Page(project, stem, title, created, published)
 
 
 def list_projects(root, pins):
@@ -456,12 +458,8 @@ def document(title, body):
 """.encode("utf-8")
 
 
-def published_time(created):
-    local_time = time.localtime(created)
-    minute = f"{local_time.tm_year:04d}-{time.strftime('%m-%dT%H:%M', local_time)}"
-    iso = minute + time.strftime(":%S%z", local_time)
-    label = minute.replace("T", " ")
-    return f'<time datetime="{escape(iso)}">{escape(label)}</time>'
+def published_time(published):
+    return f'<time datetime="{published.isoformat(timespec="seconds")}">{published:%Y-%m-%d %H:%M}</time>'
 
 
 def listing(root):
@@ -483,7 +481,7 @@ def listing(root):
             badge = '<span class="unread">未読</span>' if unread else ""
             items.append(
                 f'<li class="{row_class}"><a href="/view/{escape(page.id)}">{escape(page.title)}</a>'
-                f'<div class="report-meta">{published_time(page.created)}{badge}</div></li>'
+                f'<div class="report-meta">{published_time(page.published)}{badge}</div></li>'
             )
         sections.append(
             f'<section class="project-card"><header class="project-header">'
@@ -511,7 +509,7 @@ def view(page, content_port):
         f'<main class="report-view"><header class="view-bar"><a href="/">← 一覧</a>'
         f'<div class="report-heading"><div class="report-title" title="{title}">{title}</div>'
         f'<div class="report-meta"><span class="report-project" title="{project}">{project}</span>'
-        f'{published_time(page.created)}</div></div></header>'
+        f'{published_time(page.published)}</div></div></header>'
         f'<iframe src="{url}" sandbox="{REPORT_SANDBOX}" allow="clipboard-write" title="{title}"></iframe></main>',
     )
 
