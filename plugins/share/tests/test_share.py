@@ -377,6 +377,8 @@ class ShareTests(unittest.TestCase):
         old_script = self.directory / SCRIPT.name
         old_script.write_bytes(script_bytes + "\n# 旧版のテスト用コメント\n".encode("utf-8"))
         old_script.chmod(0o700)
+        old_mtime = SCRIPT.stat().st_mtime_ns - 10**9
+        os.utime(old_script, ns=(old_mtime, old_mtime))
         command = [str(old_script), "serve", "--port", str(admin), "--content-port", str(content)]
 
         with self.running_http_server(command, (admin, content)) as old_server:
@@ -389,6 +391,25 @@ class ShareTests(unittest.TestCase):
             status, headers = self.get_response_headers(admin, "/")
             self.assertEqual(status, 200)
             self.assertEqual(headers.get("X-HTML-Share-Version"), hashlib.sha256(script_bytes).hexdigest())
+
+    def test_ensure_leaves_a_newer_server_running(self):
+        admin, content = self.available_ports()
+        self.env.update(HTML_SHARE_PORT=str(admin), HTML_SHARE_CONTENT_PORT=str(content))
+        newer_bytes = SCRIPT.read_bytes() + "\n# 新版のテスト用コメント\n".encode("utf-8")
+        newer_script = self.directory / SCRIPT.name
+        newer_script.write_bytes(newer_bytes)
+        newer_script.chmod(0o700)
+        newer_mtime = SCRIPT.stat().st_mtime_ns + 10**9
+        os.utime(newer_script, ns=(newer_mtime, newer_mtime))
+        command = [str(newer_script), "serve", "--port", str(admin), "--content-port", str(content)]
+
+        with self.running_http_server(command, (admin, content)) as newer_server:
+            result = self.run_cli("ensure")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIsNone(newer_server.poll(), "ensure が新版サーバーを終了しました")
+            status, headers = self.get_response_headers(admin, "/")
+            self.assertEqual(status, 200)
+            self.assertEqual(headers.get("X-HTML-Share-Version"), hashlib.sha256(newer_bytes).hexdigest())
 
     def test_ensure_leaves_an_unrelated_http_server_running(self):
         admin, content = self.available_ports()
@@ -433,12 +454,14 @@ class ShareTests(unittest.TestCase):
 
     def test_admin_responses_include_script_version(self):
         version = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+        installed = str(SCRIPT.stat().st_mtime_ns)
         with self.serve() as (admin, _):
             for path, expected in [("/", 200), ("/missing", 404)]:
                 with self.subTest(path=path):
                     status, headers = self.get_response_headers(admin, path)
                     self.assertEqual(status, expected)
                     self.assertEqual(headers.get("X-HTML-Share-Version"), version)
+                    self.assertEqual(headers.get("X-HTML-Share-Installed"), installed)
 
     def test_reports_have_opaque_origins_in_direct_and_embedded_views(self):
         view_path = urlsplit(self.publish()).path
