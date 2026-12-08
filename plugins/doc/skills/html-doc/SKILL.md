@@ -62,11 +62,11 @@ description: ドキュメントや手順書を、外部の資源に頼らない1
 
 ## 6. 1ファイルにまとめる
 
-画像を data URI にして完成のファイルに埋め込む。`<skill>` はこの skill のディレクトリ、`<保存先>` は 1 で決めたフォルダ。どちらも絶対パスで書く。
-`inline_images.py` は PNG の `<img>` をインラインの `<svg>` に置き換える。
+画像を data URI にして完成のファイルに埋め込む。埋め込みのスクリプトは html-report skill にある。`<skill>` はこの skill のディレクトリ、`<report>` は html-report skill を呼んで得たそのディレクトリ、`<保存先>` は 1 で決めたフォルダ。どれも絶対パスで書く。
+`inline_images.py` は PNG の `<img>` をインラインの `<svg>` に置き換える。html-report skill が見つからないとき（share プラグインが入っていない）は、下書きから `<figure>` を要素ごと消して図を入れずに書き、下書きをそのまま `<名前>.html` に写して、完了報告にそのことを書く。
 
 ```bash
-python3 <skill>/scripts/inline_images.py <保存先>/<名前>.draft.html <保存先>/<名前>.html
+python3 <report>/scripts/inline_images.py <保存先>/<名前>.draft.html <保存先>/<名前>.html
 ```
 
 下書きと図のファイルは、あとで直すときのために残す。
@@ -82,7 +82,7 @@ python3 <skill>/scripts/check_doc.py <保存先>/<名前>.html
 
 ## 8. 公開
 
-完成の `<名前>.html` を html-share で公開する。html-report skill を呼び、その「5. 公開」に従って打つ。そこでの `<skill>` は html-doc でなく html-report のディレクトリ。出力の1行が文書の URL。html-report skill が見つからないとき（share プラグインが入っていない）は公開を飛ばし、完了報告に開くコマンドを書く。
+完成の `<名前>.html` を html-share で公開する。html-report skill を呼び、その「7. 公開」に従って打つ。そこでの `<skill>` は html-doc でなく html-report のディレクトリ。出力の1行が文書の URL。html-report skill が見つからないとき（share プラグインが入っていない）は公開を飛ばし、完了報告に開くコマンドを書く。
 
 ## 完了条件
 
