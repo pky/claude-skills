@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import fcntl
+from hashlib import sha256
 from html import escape, unescape
 from html.parser import HTMLParser
 from http.client import HTTPConnection, HTTPException
@@ -11,8 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -24,6 +25,8 @@ import webbrowser
 
 
 HOST = "127.0.0.1"
+VERSION = sha256(Path(__file__).resolve().read_bytes()).hexdigest()
+VERSION_HEADER = "X-HTML-Share-Version"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 MANAGEMENT_HTML = "text/html; charset=utf-8"
 REPORT_SANDBOX = "allow-scripts allow-popups allow-forms allow-modals"
@@ -107,29 +110,53 @@ def staged_file(directory, content):
             temporary.unlink(missing_ok=True)
 
 
-def install_launch_script(root):
-    directory = root / ".bin"
-    target = directory / "html-share"
-    try:
-        directory.mkdir(parents=True, exist_ok=True)
-        with staged_file(directory, Path(__file__).resolve().read_bytes()) as temporary:
-            temporary.chmod(0o755)
-            os.replace(temporary, target)
-    except OSError as error:
-        raise OSError(f"起動用スクリプトを更新できませんでした（{target}）: {error}") from error
-    return target
-
-
-def server_running(port, timeout=1):
+def server_version(port, timeout=1, *, require_html_share=False):
+    """応答がなければ None、版ヘッダーがなければ空文字を返す。"""
     connection = HTTPConnection(HOST, port, timeout=timeout)
     try:
         connection.request("GET", "/")
-        with connection.getresponse():
-            return True
+        response = connection.getresponse()
     except (OSError, HTTPException):
-        return False
+        return None
+    else:
+        with response:
+            version = response.getheader(VERSION_HEADER)
+            if version is not None:
+                return version
+            if not require_html_share:
+                return ""
+            if response.status == 200 and response.getheader("X-Frame-Options") == "DENY":
+                try:
+                    if "<title>報告一覧</title>".encode("utf-8") in response.read():
+                        return ""
+                except (OSError, HTTPException):
+                    pass
+        raise OSError(f"ポート {port} は別のプログラムが使っています")
     finally:
         connection.close()
+
+
+def stop_old_server(port):
+    failure = f"ポート {port} の旧版サーバーを停止できませんでした"
+    try:
+        listeners = subprocess.run(
+            ["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+            capture_output=True, check=True, text=True, errors="replace",
+        ).stdout
+        listener, = set(listeners.split())
+        pid = int(listener)
+        if pid <= 0:
+            raise ValueError("PID は正の整数でなければなりません")
+        os.kill(pid, signal.SIGTERM)
+    except (OSError, subprocess.CalledProcessError, ValueError) as error:
+        raise OSError(failure) from error
+
+    deadline = time.monotonic() + 5
+    while (remaining := deadline - time.monotonic()) > 0:
+        if server_version(port, timeout=min(1, remaining)) is None:
+            return
+        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+    raise OSError(failure)
 
 
 def open_runtime_file(path, flags):
@@ -149,8 +176,11 @@ def open_runtime_file(path, flags):
 def ensure(root, port):
     root.mkdir(parents=True, exist_ok=True)
     with storage_lock(root):
-        if server_running(port):
+        version = server_version(port, require_html_share=True)
+        if version == VERSION:
             return
+        if version is not None:
+            stop_old_server(port)
 
         temporary = Path(tempfile.gettempdir())
         pid_path = temporary / f"html-share-{port}.pid"
@@ -171,7 +201,7 @@ def ensure(root, port):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                if server_running(port, timeout=min(1, remaining)):
+                if server_version(port, timeout=min(1, remaining)) == VERSION:
                     return
                 time.sleep(0.05)
 
@@ -561,6 +591,7 @@ class ShareHandler(BaseHTTPRequestHandler):
 
 class AdminHandler(ShareHandler):
     response_headers = (
+        (VERSION_HEADER, VERSION),
         ("X-Frame-Options", "DENY"),
         ("Content-Security-Policy", "frame-ancestors 'none'"),
     )
@@ -694,21 +725,6 @@ def serve(root, args):
                 thread.join()
 
 
-def print_plist(root):
-    script = install_launch_script(root.resolve())
-    environment = {"HTML_SHARE_ROOT": os.path.abspath(root)}
-    for name in ("HTML_SHARE_PORT", "HTML_SHARE_CONTENT_PORT"):
-        if name in os.environ:
-            environment[name] = str(parse_port(os.environ[name]))
-    plistlib.dump({
-        "Label": "com.pky.html-share",
-        "ProgramArguments": [sys.executable, str(script), "serve"],
-        "EnvironmentVariables": environment,
-        "RunAtLoad": True,
-        "KeepAlive": True,
-    }, sys.stdout.buffer)
-
-
 def parse_port(value):
     port = int(value)
     if not 1 <= port <= 65535:
@@ -727,9 +743,8 @@ def main():
     serve_args = commands.add_parser("serve", help="管理画面と HTML のサーバーを起動する")
     serve_args.add_argument("--port", type=parse_port, default=os.environ.get("HTML_SHARE_PORT", "8765"))
     serve_args.add_argument("--content-port", type=parse_port, default=os.environ.get("HTML_SHARE_CONTENT_PORT", "8766"))
-    commands.add_parser("ensure", help="サーバーが起動していなければ起動する")
-    commands.add_parser("open", help="報告一覧をブラウザで開く（サーバーが止まっていれば起動する）")
-    commands.add_parser("plist", help="launchd 用の設定を標準出力に出す")
+    commands.add_parser("ensure", help="現在の版のサーバーを起動する")
+    commands.add_parser("open", help="現在の版のサーバーで報告一覧を開く")
     args = parser.parse_args()
     root = Path(os.environ.get("HTML_SHARE_ROOT", "~/Documents/html-share")).expanduser()
     try:
@@ -737,18 +752,14 @@ def main():
             publish(root.resolve(), args)
         elif args.command == "serve":
             serve(root.resolve(), args)
-        elif args.command in ("ensure", "open"):
-            root = root.resolve()
-            install_launch_script(root)
+        else:
             port = parse_port(os.environ.get("HTML_SHARE_PORT", "8765"))
-            ensure(root, port)
+            ensure(root.resolve(), port)
             if args.command == "open":
                 url = f"http://{HOST}:{port}/"
                 print(url, flush=True)
                 if not webbrowser.open(url):
                     raise OSError("ブラウザを開けませんでした")
-        else:
-            print_plist(root)
     except (OSError, ValueError, argparse.ArgumentTypeError) as error:
         parser.exit(1 if args.command in ("ensure", "open") else 2, f"html-share: {error}\n")
 
