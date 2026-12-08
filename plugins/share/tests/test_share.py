@@ -7,6 +7,7 @@ import plistlib
 import re
 import signal
 import socket
+import stat
 import subprocess
 import tempfile
 import time
@@ -347,11 +348,88 @@ class ShareTests(unittest.TestCase):
         python, script, command = plist["ProgramArguments"]
         self.assertTrue(Path(python).is_absolute())
         self.assertTrue(Path(python).is_file())
-        self.assertEqual(Path(script), SCRIPT)
+        self.assertEqual(Path(script), self.root.resolve() / ".bin" / "html-share")
         self.assertEqual(command, "serve")
         self.assertTrue(plist["RunAtLoad"])
         self.assertTrue(plist["KeepAlive"])
         self.assertEqual(plist["EnvironmentVariables"]["HTML_SHARE_ROOT"], str(self.root))
+
+    def launch_copy_commands(self):
+        browser = self.directory / "record-browser"
+        browser.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> opened-url\n', encoding="utf-8")
+        browser.chmod(0o700)
+        self.env["BROWSER"] = "./record-browser %s"
+        return [("ensure",), ("open",), ("plist",)]
+
+    def test_publish_does_not_create_launch_copy(self):
+        admin, content = self.available_ports()
+        self.env.update(HTML_SHARE_PORT=str(admin), HTML_SHARE_CONTENT_PORT=str(content))
+        self.root.mkdir()
+        self.publish()
+        self.assertNotIn(".bin", [entry.name for entry in self.root.iterdir()])
+
+    def test_commands_create_and_refresh_launch_copy(self):
+        target = self.root.resolve() / ".bin" / "html-share"
+        source = SCRIPT.read_bytes()
+        alias = self.directory / "share-link"
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.env["HTML_SHARE_ROOT"] = alias.name
+        with self.serve() as (admin, content):
+            self.env.update(HTML_SHARE_PORT=str(admin), HTML_SHARE_CONTENT_PORT=str(content))
+            for args in self.launch_copy_commands():
+                if target.parent.exists():
+                    target.parent.rename(self.directory / f"previous-bin-{args[0]}")
+                for stale in (False, True):
+                    with self.subTest(command=args[0], stale=stale):
+                        if stale:
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            target.write_bytes(b"stale script\n")
+                            target.chmod(0o600)
+                        result = self.run_cli(*args)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertTrue(target.is_file(), f"{target} が作成されませんでした")
+                        self.assertEqual(target.read_bytes(), source, f"{target} の内容が更新されませんでした")
+                        self.assertTrue(target.stat().st_mode & stat.S_IXUSR)
+                        if args[0] == "plist":
+                            plist = plistlib.loads(result.stdout.encode("utf-8"))
+                            self.assertEqual(Path(plist["ProgramArguments"][1]), target)
+
+    def test_commands_fail_when_launch_copy_cannot_be_written(self):
+        admin, content = self.available_ports()
+        self.env.update(HTML_SHARE_PORT=str(admin), HTML_SHARE_CONTENT_PORT=str(content))
+        self.root.mkdir()
+        blocked = self.root / ".bin"
+        blocked.write_text("通常ファイル", encoding="utf-8")
+        target = self.root.resolve() / ".bin" / "html-share"
+        for args in self.launch_copy_commands():
+            with self.subTest(command=args[0]):
+                result = self.run_cli(*args)
+                self.assertNotEqual(result.returncode, 0, f"{target} に書けない状態で成功しました")
+                self.assertIn(str(target), result.stderr)
+
+    def test_launch_copy_is_hidden_from_http(self):
+        result = self.run_cli("plist")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        binary_dir = self.root / ".bin"
+        target = binary_dir / "html-share"
+        with self.subTest("起動用コピーの作成"):
+            self.assertTrue(target.is_file(), f"{target} が作成されませんでした")
+
+        binary_dir.mkdir(parents=True, exist_ok=True)
+        title = "非公開ディレクトリ内の報告"
+        target.with_suffix(".html").write_text(f"<title>{title}</title>", encoding="utf-8")
+        target.with_suffix(".json").write_text(json.dumps({
+            "title": title, "project": ".bin", "created": "2026-01-01T10:00:00+00:00",
+        }), encoding="utf-8")
+        with self.serve() as (admin, content):
+            status, listing = self.request(admin, "/")
+            self.assertEqual(status, 200)
+            self.assertNotIn(".bin", listing)
+            self.assertNotIn(title, listing)
+            for port, path in [(admin, "/view/.bin/html-share"),
+                               (content, "/p/.bin/html-share.html"), (content, "/.bin/html-share")]:
+                with self.subTest(path=path):
+                    self.assertEqual(self.request(port, path)[0], 404)
 
     def test_both_ports_reject_untrusted_host(self):
         view_path = urlsplit(self.publish()).path
