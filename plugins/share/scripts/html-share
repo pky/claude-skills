@@ -25,8 +25,11 @@ import webbrowser
 
 
 HOST = "127.0.0.1"
-VERSION = sha256(Path(__file__).resolve().read_bytes()).hexdigest()
+SCRIPT_PATH = Path(__file__).resolve()
+VERSION = sha256(SCRIPT_PATH.read_bytes()).hexdigest()
+INSTALLED = SCRIPT_PATH.stat().st_mtime_ns
 VERSION_HEADER = "X-HTML-Share-Version"
+INSTALLED_HEADER = "X-HTML-Share-Installed"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 MANAGEMENT_HTML = "text/html; charset=utf-8"
 REPORT_SANDBOX = "allow-scripts allow-popups allow-forms allow-modals"
@@ -111,7 +114,7 @@ def staged_file(directory, content):
 
 
 def server_version(port, timeout=1, *, require_html_share=False):
-    """応答がなければ None、版ヘッダーがなければ空文字を返す。"""
+    """応答があれば版と更新時刻の組、応答がなければ None を返す。"""
     connection = HTTPConnection(HOST, port, timeout=timeout)
     try:
         connection.request("GET", "/")
@@ -122,13 +125,17 @@ def server_version(port, timeout=1, *, require_html_share=False):
         with response:
             version = response.getheader(VERSION_HEADER)
             if version is not None:
-                return version
+                try:
+                    installed = int(response.getheader(INSTALLED_HEADER, ""))
+                except ValueError:
+                    installed = None
+                return version, installed
             if not require_html_share:
-                return ""
+                return None, None
             if response.status == 200 and response.getheader("X-Frame-Options") == "DENY":
                 try:
                     if "<title>報告一覧</title>".encode("utf-8") in response.read():
-                        return ""
+                        return None, None
                 except (OSError, HTTPException):
                     pass
         raise OSError(f"ポート {port} は別のプログラムが使っています")
@@ -149,7 +156,7 @@ def stop_old_server(port):
             raise ValueError("PID は正の整数でなければなりません")
         os.kill(pid, signal.SIGTERM)
     except (OSError, subprocess.CalledProcessError, ValueError) as error:
-        raise OSError(failure) from error
+        raise OSError(f"{failure}: {error}") from error
 
     deadline = time.monotonic() + 5
     while (remaining := deadline - time.monotonic()) > 0:
@@ -176,10 +183,11 @@ def open_runtime_file(path, flags):
 def ensure(root, port):
     root.mkdir(parents=True, exist_ok=True)
     with storage_lock(root):
-        version = server_version(port, require_html_share=True)
-        if version == VERSION:
-            return
-        if version is not None:
+        running = server_version(port, require_html_share=True)
+        if running is not None:
+            version, installed = running
+            if version == VERSION or (installed is not None and installed >= INSTALLED):
+                return
             stop_old_server(port)
 
         temporary = Path(tempfile.gettempdir())
@@ -187,7 +195,7 @@ def ensure(root, port):
         log_path = temporary / f"html-share-{port}.log"
         with open(log_path, "wb", opener=open_runtime_file) as log:
             child = subprocess.Popen(
-                [sys.executable, str(Path(__file__).resolve()), "serve"],
+                [sys.executable, str(SCRIPT_PATH), "serve"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
                 start_new_session=True, close_fds=True,
             )
@@ -201,7 +209,8 @@ def ensure(root, port):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                if server_version(port, timeout=min(1, remaining)) == VERSION:
+                running = server_version(port, timeout=min(1, remaining))
+                if running is not None and running[0] == VERSION:
                     return
                 time.sleep(0.05)
 
@@ -592,6 +601,7 @@ class ShareHandler(BaseHTTPRequestHandler):
 class AdminHandler(ShareHandler):
     response_headers = (
         (VERSION_HEADER, VERSION),
+        (INSTALLED_HEADER, str(INSTALLED)),
         ("X-Frame-Options", "DENY"),
         ("Content-Security-Policy", "frame-ancestors 'none'"),
     )
