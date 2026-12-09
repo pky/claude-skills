@@ -20,7 +20,7 @@ description: iOS シミュレータでの動作確認を、他の開発とぶつ
 
 sim-lease は simctl を呼ばない。サンドボックス内からは CoreSimulatorService に届かないため、一覧の取得と起動は自分で `xcrun simctl` を打つ。
 
-## 1. 空き台を借りる (最初に必ず実行)
+## 1. 空き台を借りる (最初に実行)
 
 ```
 <SIM_LEASE> acquire <ラベル>
@@ -87,7 +87,7 @@ xcrun simctl install <UDID> <DerivedData>/Build/Products/<構成名>-iphonesimul
 4. `e2e.sim-lease.config.ts` はコミットしない。`git check-ignore e2e.sim-lease.config.ts` で除外されていなければ、git add の対象から外し、報告に1行書く
 5. e2e の MCP がセッションに無いときは、e2e スキルの mcp の手順で登録してから、セッションの再起動を案内する
 
-## 5. 返却する (確認が終わったら必ず実行)
+## 5. 返却する (確認が終わったら実行)
 
 ```
 <SIM_LEASE> release <UDID>
