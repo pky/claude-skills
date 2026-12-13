@@ -1,0 +1,103 @@
+#!/bin/bash
+# 裁定を TSV に追記し、モデル別と全体の件数と雑音率を集計する。
+set -u
+set -o pipefail
+export LC_ALL=C
+
+log_path=${REVIEW_VERDICT_LOG-$HOME/Documents/review-verdict/log.tsv}
+
+fail() {
+  printf 'review-verdict: %s\n' "$1" >&2
+  exit 2
+}
+
+usage() {
+  printf '使い方: review-verdict add <fixed|wrong|intentional|minor> <sonnet|opus> <summary...>\n' >&2
+  printf '        review-verdict stats [--since YYYY-MM-DD]\n' >&2
+  exit 2
+}
+
+add_verdict() {
+  [ "$#" -ge 3 ] || usage
+  local verdict=$1 model=$2 summary common_dir repo_path repo_name branch today row log_dir log_tail
+  shift 2
+  summary=$*
+
+  case "$verdict" in fixed|wrong|intentional|minor) ;; *) usage ;; esac
+  case "$model" in sonnet|opus) ;; *) usage ;; esac
+  [[ "$summary" == *[![:space:]]* ]] || usage
+
+  if ! common_dir=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+    fail 'Git リポジトリ内で実行してください'
+  fi
+  repo_path=${common_dir%/*}
+  repo_name=${repo_path##*/}
+  case "$repo_name" in
+    *[$'\t\r\n']*) printf -v repo_name '%q' "$repo_name" ;;
+  esac
+  branch=$(git branch --show-current 2>/dev/null) || fail 'ブランチを取得できません'
+  today=$(date +%F) || fail '日付を取得できません'
+  summary=${summary//$'\r\n'/ }
+  summary=${summary//[$'\t\r\n']/ }
+  printf -v row '%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$today" "$repo_name" "$branch" "$model" "$verdict" "$summary"
+
+  log_dir=.
+  case "$log_path" in
+    */*) log_dir=${log_path%/*}; log_dir=${log_dir:-/} ;;
+  esac
+  if [ -f "$log_path" ] && [ -s "$log_path" ]; then
+    # 末尾の改行をコマンド置換で失わないようにする。
+    log_tail=$(tail -c 1 < "$log_path" && printf '.') || fail '台帳の最終行を確認できません'
+    [[ "$log_tail" == $'\n'* ]] || fail '台帳の最終行に改行がありません'
+  fi
+
+  # 1 行を 1 ブロックにまとめ、並行する追記の間で行が混ざるのを防ぐ。
+  if ! mkdir -p -- "$log_dir" ||
+     ! printf '%s' "$row" | dd obs="${#row}" 2>/dev/null >> "$log_path"; then
+    fail '台帳に追記できません'
+  fi
+}
+
+show_stats() {
+  local since=''
+  if [ "$#" -ne 0 ]; then
+    [ "$#" -eq 2 ] && [ "$1" = --since ] || usage
+    [[ "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || usage
+    since=$2
+  fi
+
+  if [ ! -s "$log_path" ]; then
+    printf '記録なし\n'
+    return
+  fi
+
+  # 最後にタブを 6 個足すと、改行で終わっていない行は 7 列以上になり集計から外れる。
+  { cat < "$log_path" && printf '\t\t\t\t\t\t\n'; } | awk -F '\t' -v since="$since" '
+    function report(model, fixed, wrong, intentional, minor, total, noise) {
+      fixed = counts[model, "fixed"] + 0
+      wrong = counts[model, "wrong"] + 0
+      intentional = counts[model, "intentional"] + 0
+      minor = counts[model, "minor"] + 0
+      total = fixed + wrong + intentional + minor
+      noise = total ? int(100 * (wrong + intentional + minor) / total) : 0
+      printf "%s 件数=%d fixed=%d wrong=%d intentional=%d minor=%d 雑音=%d%%\n",
+        model, total, fixed, wrong, intentional, minor, noise
+    }
+    NF == 6 && $1 >= since && ($4 == "sonnet" || $4 == "opus") {
+      counts[$4, $5]++
+      counts["全体", $5]++
+    }
+    END {
+      report("sonnet")
+      report("opus")
+      report("全体")
+    }
+  '
+}
+
+case "${1-}" in
+  add) shift; add_verdict "$@" ;;
+  stats) shift; show_stats "$@" ;;
+  *) usage ;;
+esac
