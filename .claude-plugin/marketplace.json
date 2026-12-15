@@ -54,6 +54,11 @@
       "name": "share",
       "source": "./plugins/share",
       "description": "AI が書いた HTML の報告を1か所に集め、ローカルのサイトで読む（html-share）。選択肢とコメントをまとめてコピーできる報告を書いて公開する（html-report）"
+    },
+    {
+      "name": "android",
+      "source": "./plugins/android",
+      "description": "Android エミュレータを自分で起動して動作確認する（android-sim-check）"
     }
   ]
 }

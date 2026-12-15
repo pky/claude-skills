@@ -1,0 +1,7 @@
+{
+  "name": "android",
+  "description": "Android エミュレータを自分で起動して動作確認する（android-sim-check）",
+  "author": {
+    "name": "pky"
+  }
+}
