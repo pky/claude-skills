@@ -12,7 +12,8 @@ description: Android エミュレータでの動作確認を、利用者に頼�
 - `<SDK>`: Android SDK の場所。`$ANDROID_HOME`、`$ANDROID_SDK_ROOT`、対象リポジトリの local.properties の `sdk.dir`、`~/Library/Android/sdk` の順に、最初に見つかったもの
 - `<ADB>`: `<SDK>/platform-tools/adb`
 - `<EMU>`: `<SDK>/emulator/emulator`
-- `<WAIT_BOOT>`: `sh <この skill の Base directory>/wait-boot`
+- `<SERIAL>`: エミュレータの serial。`<ADB> devices` に出る名前で、最初の1台は `emulator-5554`
+- `<WAIT_BOOT>`: 対象リポジトリの直下で `sh <この skill の Base directory>/wait-boot <SERIAL>`。SDK は上と同じ順で自分で探す。起動完了で `booted`、期限切れで `timeout: <adb が最後に返した内容>`、adb が見つからなければすぐ `adb not found` を出す。秒数は2つ目の引数で変えられる（既定180）
 
 ## 1. 起動済みかを見る
 
@@ -20,7 +21,7 @@ description: Android エミュレータでの動作確認を、利用者に頼�
 <ADB> devices
 ```
 
-- adb は Bash の sandbox でも動く。`emulator-5554` などが `device` で出ていれば、その台をそのまま使い、3 へ進む
+- adb は Bash の sandbox でも動く。`emulator-5554` などが `device` で出ていれば、その台をそのまま使う。起動途中でも `device` と出るので、`<WAIT_BOOT>` で `booted` を確かめてから 3 へ進む
 - 他の作業が使っている台かもしれないので、起動済みの台は落とさない
 
 ## 2. herdr のペインで起動する
@@ -32,7 +33,7 @@ Bash の sandbox で `<EMU>` を動かすと、`<SDK>/emulator/lib64` の dylib 
 3. `herdr pane run <pane> "<EMU> -avd <AVD 名> -no-snapshot-save"` で起動する
 4. `<WAIT_BOOT>` を実行し、`booted` が出るまで待つ（Bash の timeout は 200000 ms を指定する）
 
-herdr の外（HERDR_ENV が空）のときは、同じ起動コマンドを Bash の `run_in_background` で試す。sandbox で落ちたら、その出力を添えて、利用者に `! <EMU> -avd <AVD 名> -no-snapshot-save &` を打ってもらう。
+herdr の外（HERDR_ENV が空）のときは、同じ起動コマンドを Bash の `run_in_background` で試す。sandbox で落ちたら、試した手段と出力を添え、sandbox の外で動く手段がないことを1行で書いて、利用者にエミュレータの起動を頼む。
 
 ## 3. アプリを入れる (コード変更の確認時)
 

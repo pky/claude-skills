@@ -1,26 +1,37 @@
 #!/bin/sh
 # Android エミュレータの起動完了（sys.boot_completed=1）まで待つ。
-# 使い方: sh wait-boot [serial] [秒数]   既定は serial なし（1台だけのとき）、180秒
-# adb は ANDROID_HOME、ANDROID_SDK_ROOT、~/Library/Android/sdk の順に探す。
-SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
-ADB="$SDK/platform-tools/adb"
+# 使い方: sh wait-boot <serial> [秒数]   秒数の既定は180。対象リポジトリの直下で実行する
+# SDK は ANDROID_HOME、ANDROID_SDK_ROOT、./local.properties の sdk.dir、~/Library/Android/sdk の順に探す。
+# 台がまだ現れていない間も同じ期限で待つ。時間切れのときは最後に adb が返した内容を出す。
 SERIAL="$1"
 LIMIT="${2:-180}"
-if [ -n "$SERIAL" ]; then
-  set -- -s "$SERIAL"
-else
-  set --
+if [ -z "$SERIAL" ]; then
+  echo "usage: sh wait-boot <serial> [秒数]" >&2
+  exit 2
 fi
-"$ADB" "$@" wait-for-device
+SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+if [ -z "$SDK" ] && [ -f local.properties ]; then
+  SDK=$(sed -n 's/^sdk\.dir=//p' local.properties | tail -n 1)
+fi
+if [ -z "$SDK" ]; then
+  SDK="$HOME/Library/Android/sdk"
+fi
+ADB="$SDK/platform-tools/adb"
+if [ ! -x "$ADB" ]; then
+  echo "adb not found: $ADB" >&2
+  exit 2
+fi
+last=""
 elapsed=0
 while [ "$elapsed" -lt "$LIMIT" ]; do
-  v=$("$ADB" "$@" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+  v=$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>&1 | tr -d '\r')
   if [ "$v" = "1" ]; then
     echo booted
     exit 0
   fi
+  last="$v"
   sleep 2
   elapsed=$((elapsed + 2))
 done
-echo timeout
+echo "timeout: $last"
 exit 1
