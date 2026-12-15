@@ -39,7 +39,7 @@ herdr の外（HERDR_ENV が空）のときは、同じ起動コマンドを Bas
 
 ```
 ./gradlew :app:assemble<Flavor>Debug
-<ADB> install -r <APK のパス>
+<ADB> -s <SERIAL> install -r <APK のパス>
 ```
 
 - ビルドは時間がかかるので `run_in_background` で流す。APK は `find app/build/outputs/apk/<flavor>/debug -name "*.apk"` で探す
@@ -56,9 +56,10 @@ herdr の外（HERDR_ENV が空）のときは、同じ起動コマンドを Bas
 
 ## 5. ログで確かめる
 
-- 取る前に `<ADB> logcat -c` で消し、mobile_terminate_app と mobile_launch_app でアプリを起動し直してから `<ADB> logcat -d -s "<タグ>:*"` で取る。タグは zsh のグロブにならないよう引用符で囲む
+- 台が複数あると `-s` なしの adb は失敗するので、台に向かう adb は必ず `<ADB> -s <SERIAL>` で打つ
+- 取る前に `<ADB> -s <SERIAL> logcat -c` で消し、mobile_terminate_app と mobile_launch_app でアプリを起動し直してから `<ADB> -s <SERIAL> logcat -d -s "<タグ>:*"` で取る。タグは zsh のグロブにならないよう引用符で囲む
 - 出力が大きいと tool-results に保存される。その場所は Bash の sandbox から読めないことがあるので Read で読む
-- SDK のログが既定で出ないときは、`<ADB> shell setprop log.tag.<タグ> VERBOSE` を打ってから取る（例: Google Mobile Ads は `Ads`。要求の `slotname=` が広告ユニット、`format=` がサイズ）
+- SDK のログが既定で出ないときは、`<ADB> -s <SERIAL> shell setprop log.tag.<タグ> VERBOSE` を打ってから取る（例: Google Mobile Ads は `Ads`。要求の `slotname=` が広告ユニット、`format=` がサイズ）
 - アプリ側のログが実際に使った値を出しているとは限らない。確かめたい値は、SDK が送った要求のログで見る
 
 ## 6. 片付け

@@ -37,17 +37,32 @@ if [ ! -x "$ADB" ]; then
   echo "adb not found: $ADB" >&2
   exit 2
 fi
+out=$(mktemp "${TMPDIR:-/tmp}/wait-boot.XXXXXX") || exit 2
+trap 'rm -f "$out"' EXIT
+trap 'exit 130' INT TERM
 last=""
-elapsed=0
-while [ "$elapsed" -lt "$LIMIT" ]; do
-  v=$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>&1 | tr -d '\r')
+deadline=$(($(date +%s) + LIMIT))
+# adb の1回の呼び出しも期限で打ち切る（応答しない adb で期限を超えないように）。
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  "$ADB" -s "$SERIAL" shell getprop sys.boot_completed >"$out" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null && [ "$(date +%s)" -lt "$deadline" ]; do
+    sleep 1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    last="${last:+$last }(最後の adb 呼び出しが期限まで応答しなかった)"
+    break
+  fi
+  wait "$pid" 2>/dev/null
+  v=$(tr -d '\r' <"$out")
   if [ "$v" = "1" ]; then
     echo booted
     exit 0
   fi
   last="$v"
   sleep 2
-  elapsed=$((elapsed + 2))
 done
 echo "timeout: $last"
 exit 1
