@@ -13,12 +13,19 @@ SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
 if [ -z "$SDK" ] && [ -f local.properties ]; then
   SDK=$(sed -n 's/^sdk\.dir=//p' local.properties | tail -n 1)
   # リポジトリの中を指す sdk.dir は、リポジトリに置かれた adb を実行することになるので使わない。
-  real=$(cd "$SDK" 2>/dev/null && pwd -P)
+  # 絶対パスだけを受け付け、解決したパスだけを使う。
+  case "$SDK" in
+    /*) real=$(CDPATH= cd -- "$SDK" 2>/dev/null && pwd -P) ;;
+    *) real="" ;;
+  esac
   here=$(pwd -P)
   case "$real/" in
-    "$here"/*)
-      echo "sdk.dir がリポジトリの中を指しているので使いません: $SDK" >&2
+    "/" | "$here"/*)
+      echo "sdk.dir を使いません（絶対パスでない、解決できない、またはリポジトリの中を指す）: $SDK" >&2
       SDK=""
+      ;;
+    *)
+      SDK="$real"
       ;;
   esac
 fi
