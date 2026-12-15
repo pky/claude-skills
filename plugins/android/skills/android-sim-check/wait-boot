@@ -1,0 +1,26 @@
+#!/bin/sh
+# Android エミュレータの起動完了（sys.boot_completed=1）まで待つ。
+# 使い方: sh wait-boot [serial] [秒数]   既定は serial なし（1台だけのとき）、180秒
+# adb は ANDROID_HOME、ANDROID_SDK_ROOT、~/Library/Android/sdk の順に探す。
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+ADB="$SDK/platform-tools/adb"
+SERIAL="$1"
+LIMIT="${2:-180}"
+if [ -n "$SERIAL" ]; then
+  set -- -s "$SERIAL"
+else
+  set --
+fi
+"$ADB" "$@" wait-for-device
+elapsed=0
+while [ "$elapsed" -lt "$LIMIT" ]; do
+  v=$("$ADB" "$@" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+  if [ "$v" = "1" ]; then
+    echo booted
+    exit 0
+  fi
+  sleep 2
+  elapsed=$((elapsed + 2))
+done
+echo timeout
+exit 1
