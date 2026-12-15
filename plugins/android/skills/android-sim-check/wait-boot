@@ -12,6 +12,15 @@ fi
 SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
 if [ -z "$SDK" ] && [ -f local.properties ]; then
   SDK=$(sed -n 's/^sdk\.dir=//p' local.properties | tail -n 1)
+  # リポジトリの中を指す sdk.dir は、リポジトリに置かれた adb を実行することになるので使わない。
+  real=$(cd "$SDK" 2>/dev/null && pwd -P)
+  here=$(pwd -P)
+  case "$real/" in
+    "$here"/*)
+      echo "sdk.dir がリポジトリの中を指しているので使いません: $SDK" >&2
+      SDK=""
+      ;;
+  esac
 fi
 if [ -z "$SDK" ]; then
   SDK="$HOME/Library/Android/sdk"
