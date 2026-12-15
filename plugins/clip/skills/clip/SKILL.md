@@ -3,7 +3,7 @@ name: clip
 description: 記事や X の投稿を必要な部分だけ読み、my を付けたときは自分の環境に取り入れられるかを照合する（skill などの入れて使うものは、入れたら効くかを判定する）。利用者が /clip と打ったときだけ使う。
 disable-model-invocation: true
 argument-hint: <url> [my|all]
-allowed-tools: Read(~/.codex/AGENTS.md) Read(~/.codex/skills/**)
+allowed-tools: Read(~/mac_home/.codex/instructions/common.md) Read(~/mac_home/.codex/instructions/codex.md) Read(~/.codex/skills/**)
 ---
 # clip
 
@@ -43,7 +43,7 @@ allowed-tools: Read(~/.codex/AGENTS.md) Read(~/.codex/skills/**)
 照合に使う情報は次だけにする。Codex にもサブエージェントにも出さない。
 
 - セッションで最初から渡されている情報: CLAUDE.md、skill と plugin の一覧、MCP の説明、sandbox の設定、SessionStart hook の出力
-- `~/.codex/AGENTS.md` と `~/.codex/skills`（照合に要る分だけ読む）
+- `~/mac_home/.codex/instructions/common.md` と `~/mac_home/.codex/instructions/codex.md`（`~/.codex/AGENTS.md` の元）と `~/.codex/skills`（照合に要る分だけ読む）
 
 記事の構成やツールごとに、判定を行頭に置いて1行で書く。判定ごとにまとめて並べる。
 
