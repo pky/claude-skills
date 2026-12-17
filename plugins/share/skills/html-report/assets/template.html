@@ -15,6 +15,7 @@
       --accent: #0969da;
       --accent-text: #fff;
       --note: #ddf4ff;
+      --page-width: clamp(1120px, 90vw, 1600px);
     }
 
     * { box-sizing: border-box; }
@@ -29,8 +30,8 @@
       overflow-wrap: anywhere;
     }
 
-    .page { max-width: 1120px; margin: 0 auto; padding: 40px 24px 140px; }
-    .copy-inner { max-width: 1072px; margin: 0 auto; }
+    .page { max-width: var(--page-width); margin: 0 auto; padding: 40px 24px 140px; }
+    .copy-inner { max-width: calc(var(--page-width) - 48px); margin: 0 auto; }
     header.doc-header { border-bottom: 1px solid var(--line); padding-bottom: 16px; margin-bottom: 32px; }
     header.doc-header h1 { margin: 0 0 4px; font-size: 1.9rem; line-height: 1.4; }
     header.doc-header .meta { color: var(--muted); font-size: 0.9rem; }
@@ -73,8 +74,13 @@
     .after { background: var(--note); }
 
     figure { margin: 20px 0 0; }
-    figure img, figure svg { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+    figure img, figure svg { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: zoom-in; }
     figcaption { margin-top: 6px; color: var(--muted); font-size: 0.85rem; }
+
+    #zoom { width: 96vw; height: 96vh; max-width: none; max-height: none; padding: 16px; border: 0; border-radius: 8px; background: #fff; cursor: zoom-out; }
+    #zoom:focus-visible { outline: none; }
+    #zoom::backdrop { background: rgb(0 0 0 / 0.6); }
+    #zoom > img, #zoom > svg { display: block; width: 100%; height: 100%; object-fit: contain; }
 
     .comment-label { display: block; margin-top: 12px; color: var(--muted); font-size: 0.9rem; }
     textarea {
@@ -259,6 +265,32 @@
         ? `${lines.length} 件をコピーした`
         : 'クリップボードに書けなかった。下の欄を選択済み。⌘C でコピーする';
     });
+  </script>
+
+  <dialog id="zoom" aria-label="図の拡大表示"></dialog>
+  <script>
+    const zoom = document.getElementById('zoom');
+
+    for (const image of document.querySelectorAll('figure img, figure svg')) {
+      if (image.parentElement.closest('svg')) continue;
+      const open = () => {
+        const copy = image.cloneNode(true);
+        copy.removeAttribute('tabindex');
+        zoom.replaceChildren(copy);
+        zoom.showModal();
+      };
+      image.tabIndex = 0;
+      image.addEventListener('click', open);
+      image.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        open();
+      });
+    }
+
+    zoom.addEventListener('click', () => zoom.close());
+    // 閉じたあとに複製を残すと、SVG の内部 id が文書の中で重複したままになる。
+    zoom.addEventListener('close', () => zoom.replaceChildren());
   </script>
 </body>
 </html>

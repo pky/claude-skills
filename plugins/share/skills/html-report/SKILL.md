@@ -26,6 +26,7 @@ description: 利用者への報告（調査結果、レビュー結果、選ん�
 - 題の下の `<time datetime="YYYY-MM-DD">` の作成日。今日の日付にする
 - `<section id="summary">` の結論。3行前後で、読み手が最初に知るべきことから書く
 - 画面の下のコピーの欄（`#copy`、`#copy-status`、`#copy-output`）と `<script>`
+- 図をクリックで拡大する `<dialog id="zoom">` とその `<script>`。図がない報告でも消さない
 
 部品の使い方:
 
