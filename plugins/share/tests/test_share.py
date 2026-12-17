@@ -335,6 +335,18 @@ class ShareTests(unittest.TestCase):
                 with self.subTest(path=path):
                     self.assertEqual(self.request(admin, path)[0], 404)
 
+            metadata = self.root / (page_id + ".json")
+            values = json.loads(metadata.read_bytes())
+            values["title"] = "safe\u202ehtml\ud800report"
+            metadata.write_text(json.dumps(values, ensure_ascii=True), encoding="ascii")
+            status, headers = self.get_response_headers(admin, download_path)
+            self.assertEqual(status, 200)
+            self.assertEqual(
+                headers.get("Content-Disposition"),
+                f'attachment; filename="{stem}.html"; '
+                "filename*=UTF-8''safe-html-report.html",
+            )
+
     def test_state_apis_reject_foreign_and_missing_origins(self):
         url = self.publish()
         page_id = urlsplit(url).path.removeprefix("/view/")

@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from urllib.parse import quote, unquote
 import webbrowser
 
@@ -640,7 +641,12 @@ class AdminHandler(ShareHandler):
                         self.send_error(404)
                         return
                     content_type = report_content_type(body)
-                    title = re.sub(r'[/\\:*?"<>|\x00-\x1f\x7f-\x9f]', "-", page.title)
+                    title = "".join(
+                        "-" if character in r'/\:*?"<>|'
+                        or unicodedata.category(character) in {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
+                        else character
+                        for character in page.title
+                    )
                     filename = re.sub(r"^[\s.]+|[\s.]+$", "", title)[:100] or page.stem
                     encoded = quote(filename, safe="")
                     disposition = (
