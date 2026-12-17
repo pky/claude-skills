@@ -185,9 +185,8 @@
 <script>
   const zoom = document.getElementById('zoom');
 
-  for (const figure of document.querySelectorAll('figure')) {
-    const image = figure.querySelector('img, svg');
-    if (!image) continue;
+  for (const image of document.querySelectorAll('figure img, figure svg')) {
+    if (image.parentElement.closest('svg')) continue;
     const open = () => {
       const copy = image.cloneNode(true);
       copy.removeAttribute('tabindex');
