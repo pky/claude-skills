@@ -301,6 +301,40 @@ class ShareTests(unittest.TestCase):
         state = json.loads((self.root / ".state.json").read_bytes())
         self.assertIn("zeta", state["pins"])
 
+    def test_download_saves_the_published_html_without_marking_it_read(self):
+        html = "<!doctype html>\r\n<title>日本語の 報告</title>\r\n<p>本文</p>\r\n"
+        ports = self.available_ports()
+        self.env.update(HTML_SHARE_PORT=str(ports[0]), HTML_SHARE_CONTENT_PORT=str(ports[1]))
+        with self.serve(ports) as (admin, _):
+            url = urlsplit(self.publish("report.html", html, "--project", "alpha"))
+            page_id = url.path.removeprefix("/view/")
+            stem = page_id.split("/")[1]
+            download_path = f"/download/{page_id}"
+            with contextlib.closing(http.client.HTTPConnection("127.0.0.1", admin, timeout=2)) as client:
+                client.request("GET", download_path, headers={"Sec-Fetch-Site": "same-origin"})
+                response = client.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.read(), html.encode("utf-8"))
+                self.assertEqual(response.getheader("Content-Type"), "text/html; charset=utf-8")
+                self.assertEqual(
+                    response.getheader("Content-Disposition"),
+                    f'attachment; filename="{stem}.html"; '
+                    "filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%81%AE%20%E5%A0%B1%E5%91%8A.html",
+                )
+                self.assertEqual(response.getheader("Content-Security-Policy"), "sandbox")
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
+
+            state_path = self.root / ".state.json"
+            if state_path.exists():
+                self.assertNotIn(page_id, json.loads(state_path.read_bytes())["read"])
+            status, view = self.request(admin, url.path)
+            self.assertEqual(status, 200)
+            self.assertIn(f'<a href="{download_path}" download>HTML で保存</a>', view)
+            for path in ("/download/alpha/missing", f"/download/%2e%2e/{page_id}"):
+                with self.subTest(path=path):
+                    self.assertEqual(self.request(admin, path)[0], 404)
+
     def test_state_apis_reject_foreign_and_missing_origins(self):
         url = self.publish()
         page_id = urlsplit(url).path.removeprefix("/view/")
