@@ -72,8 +72,8 @@
     .before { background: var(--soft); }
     .after { background: var(--note); }
 
-    figure { margin: 20px 0 0; }
-    figure img, figure svg { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+    figure { margin: 20px 0 0; overflow-x: auto; }
+    figure img, figure svg { display: block; max-width: none; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
     figcaption { margin-top: 6px; color: var(--muted); font-size: 0.85rem; }
 
     .comment-label { display: block; margin-top: 12px; color: var(--muted); font-size: 0.9rem; }
@@ -125,6 +125,7 @@
       .point-row { grid-template-columns: minmax(0, 1fr); }
       h2, h3 { break-after: avoid; }
       .decision, .change, .note, figure { break-inside: avoid; }
+      figure img, figure svg { max-width: 100%; }
       .decision, .before, .after { border: 1px solid #777; }
       .copy-bar { display: none; }
     }
@@ -152,7 +153,7 @@
           <p>現行の窓口は部署ごとに分散。受付担当の負荷と案内の漏れを確認できる、2部署に絞った先行運用を提案。</p>
           <figure>
             <!-- src に diagram-design で書き出した SVG の相対パスを書き、inline_images.py で埋め込む -->
-            <img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt="窓口の一本化後の受付の流れ" width="640" height="240">
+            <img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt="窓口の一本化後の受付の流れ">
             <figcaption>図1 窓口の一本化後の受付の流れ</figcaption>
           </figure>
         </div>

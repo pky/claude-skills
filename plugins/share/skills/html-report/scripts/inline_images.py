@@ -29,6 +29,11 @@ ATTRIBUTE = re.compile(
     """,
     re.VERBOSE,
 )
+SVG_ROOT = re.compile(rb"<svg\b[^>]*>", re.IGNORECASE)
+SVG_WIDTH = re.compile(rb"\swidth\s*=")
+SVG_VIEWBOX = re.compile(
+    rb"""\sviewBox\s*=\s*["']\s*[-+\d.eE]+[\s,]+[-+\d.eE]+[\s,]+([-+\d.eE]+)"""
+)
 
 
 class ImageSources(HTMLParser):
@@ -82,6 +87,21 @@ def png_svg(image_path, contents, uri, attributes):
     )
 
 
+def svg_view_width(contents):
+    # width のない SVG は <img> の中で列の幅まで伸び縮みするので、viewBox の幅を返す。
+    root = SVG_ROOT.search(contents)
+    if root is None or SVG_WIDTH.search(root[0]):
+        return None
+    view_box = SVG_VIEWBOX.search(root[0])
+    if view_box is None:
+        return None
+    try:
+        width = float(view_box[1])
+    except ValueError:
+        return None
+    return f"{width:g}" if width > 0 else None
+
+
 def embed_images(html, directory):
     parser = ImageSources(html)
     parser.feed(html)
@@ -103,6 +123,15 @@ def embed_images(html, directory):
         if mime == "image/png":
             start, end = tag_start, tag_end
             replacement = png_svg(image_path, contents, replacement, dict(attrs))
+        elif mime == "image/svg+xml" and "width" not in dict(attrs):
+            width = svg_view_width(contents)
+            if width is not None:
+                tag = html[tag_start:tag_end]
+                replacement = (
+                    f'{tag[:4]} width="{width}"{tag[4:start - tag_start]}'
+                    f"{replacement}{tag[end - tag_start:]}"
+                )
+                start, end = tag_start, tag_end
         parts.extend((html[previous_end:start], replacement))
         previous_end = end
         count += 1
