@@ -61,15 +61,14 @@
   }
   section#summary h2 { border: 0; margin-top: 16px; }
   table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 0.95rem; }
-  th, td { border-bottom: 1px solid var(--line); padding: 8px 12px; text-align: left; vertical-align: top; }
+  th, td { border: 1px solid var(--line); padding: 8px 12px; text-align: left; vertical-align: top; }
   th { background: var(--soft); }
-  th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; background: var(--soft); padding: 1px 5px; border-radius: 4px; }
   pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px; overflow-x: auto; line-height: 1.5; }
   pre code { background: none; padding: 0; }
-  figure { margin: 20px 0; overflow-x: auto; }
-  figure img { max-width: none; height: auto; border: 1px solid var(--line); border-radius: 6px; }
-  figure svg { display: block; max-width: none; height: auto; border: 1px solid var(--line); border-radius: 6px; }
+  figure { margin: 20px 0; }
+  figure img { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; }
+  figure svg { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; }
   figcaption { color: var(--muted); font-size: 0.85rem; margin-top: 6px; }
   ol.steps { counter-reset: step; list-style: none; padding: 0; }
   ol.steps > li { counter-increment: step; position: relative; padding: 4px 0 16px 44px; border-left: 2px solid var(--line); margin-left: 14px; }
@@ -97,7 +96,6 @@
     nav#toc a { border: 0; color: #000; }
     h2, h3 { page-break-after: avoid; }
     pre, table, figure, ol.steps > li { page-break-inside: avoid; }
-    figure img, figure svg { max-width: 100%; }
     pre { white-space: pre-wrap; }
     a { color: #000; text-decoration: none; }
     main a[href^="http"]::after { content: " (" attr(href) ")"; font-size: 0.8em; color: #444; }
@@ -140,7 +138,7 @@
       <p>何のための文書か、対象の読み手、前提の環境。</p>
       <figure>
         <!-- src に diagram-design で書き出した SVG の相対パスを書き、inline_images.py で埋め込む -->
-        <img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt="構成図">
+        <img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt="構成図" width="640" height="360">
         <figcaption>図1 構成図（diagram-design で作成）</figcaption>
       </figure>
       <table>
