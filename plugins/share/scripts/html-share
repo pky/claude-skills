@@ -20,7 +20,8 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.parse import unquote
+import unicodedata
+from urllib.parse import quote, unquote
 import webbrowser
 
 
@@ -560,11 +561,20 @@ def view(page, content_port):
     return document(
         page.title,
         f'<main class="report-view"><header class="view-bar"><a href="/">← 一覧</a>'
+        f'<a href="/download/{escape(page.id)}" download>HTML で保存</a>'
         f'<div class="report-heading"><div class="report-title" title="{title}">{title}</div>'
         f'<div class="report-meta"><span class="report-project" title="{project}">{project}</span>'
         f'{published_time(page.published)}</div></div></header>'
         f'<iframe src="{url}" sandbox="{REPORT_SANDBOX}" allow="clipboard-write" title="{title}"></iframe></main>',
     )
+
+
+def report_content_type(content):
+    try:
+        content.decode("utf-8")
+    except UnicodeDecodeError:
+        return "text/html"
+    return "text/html; charset=utf-8"
 
 
 class ShareHandler(BaseHTTPRequestHandler):
@@ -580,18 +590,20 @@ class ShareHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def end_headers(self):
-        for name, value in self.response_headers:
+    def end_headers(self, headers=()):
+        response_headers = dict(self.response_headers)
+        response_headers.update(headers)
+        for name, value in response_headers.items():
             self.send_header(name, value)
         super().end_headers()
 
-    def send_body(self, status, body, content_type):
+    def send_body(self, status, body, content_type, *, headers=()):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
+        self.end_headers(headers)
         self.wfile.write(body)
 
     def request_path(self):
@@ -609,22 +621,50 @@ class AdminHandler(ShareHandler):
     def do_GET(self):
         path = self.request_path()
         root = self.server.root
+        content_type = MANAGEMENT_HTML
+        headers = ()
         try:
             if path == "/":
                 body = listing(root)
             else:
-                parts = page_parts(path[len("/view/"):]) if path.startswith("/view/") else None
+                download = path.startswith("/download/")
+                prefix = "/download/" if download else "/view/"
+                parts = page_parts(path[len(prefix):]) if path.startswith(prefix) else None
                 page = load_page(root, *parts) if parts else None
                 if page is None:
                     self.send_error(404)
                     return
-                if self.headers.get("Sec-Fetch-Site") in {None, "none", "same-origin"}:
-                    update_state(root, "read", page.id)
-                body = view(page, self.server.content_port)
+                if download:
+                    try:
+                        body = (root / page.project / (page.stem + ".html")).read_bytes()
+                    except FileNotFoundError:
+                        self.send_error(404)
+                        return
+                    content_type = report_content_type(body)
+                    title = "".join(
+                        "-" if character in r'/\:*?"<>|'
+                        or unicodedata.category(character) in {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
+                        else character
+                        for character in page.title
+                    )
+                    filename = re.sub(r"^[\s.]+|[\s.]+$", "", title)[:100] or page.stem
+                    encoded = quote(filename, safe="")
+                    disposition = (
+                        f'attachment; filename="{page.stem}.html"; '
+                        f"filename*=UTF-8''{encoded}.html"
+                    )
+                    headers = (
+                        ("Content-Disposition", disposition),
+                        ("Content-Security-Policy", "sandbox"),
+                    )
+                else:
+                    if self.headers.get("Sec-Fetch-Site") in {None, "none", "same-origin"}:
+                        update_state(root, "read", page.id)
+                    body = view(page, self.server.content_port)
         except OSError:
             self.send_error(500)
             return
-        self.send_body(200, body, MANAGEMENT_HTML)
+        self.send_body(200, body, content_type, headers=headers)
 
     def do_POST(self):
         action = self.request_path()
@@ -701,12 +741,7 @@ class ContentHandler(ShareHandler):
         except OSError:
             self.send_error(404)
             return
-        try:
-            content.decode("utf-8")
-            content_type = "text/html; charset=utf-8"
-        except UnicodeDecodeError:
-            content_type = "text/html"
-        self.send_body(200, content, content_type)
+        self.send_body(200, content, report_content_type(content))
 
     def do_POST(self):
         self.send_response(405)
