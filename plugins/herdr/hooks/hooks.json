@@ -1,5 +1,5 @@
 {
-  "description": "Herdr の中で Claude が止まったら、chief-of-staff と名乗る窓口のペインに止まったペインの ID を送る",
+  "description": "Herdr の中で chief-of-staff と名乗る窓口が動いているとき、ほかの Claude が止まったら、止まったペインの ID を Herdr の通知で利用者に知らせる",
   "hooks": {
     "Stop": [
       {
