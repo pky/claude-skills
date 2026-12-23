@@ -5,6 +5,7 @@ import sys
 
 
 CHIEF_NAME = "chief-of-staff"
+BABYSIT_PREFIX = "babysit-"
 PREFIX = "herdr:chief-of-staff の知らせ:"
 
 
@@ -29,6 +30,11 @@ def main():
     # pane move のあとは HERDR_PANE_ID が古い ID のままなので、今の ID を herdr から取る。
     worker = (herdr("pane", "current", "--current") or {}).get("pane")
     if not worker or not worker.get("pane_id") or worker["pane_id"] == chief["pane_id"]:
+        return
+
+    # 見張り役は確認のたびに止まるので知らせない。名前は pane current の結果に含まれない。
+    agent = (herdr("agent", "get", worker["pane_id"]) or {}).get("agent") or {}
+    if (agent.get("name") or "").startswith(BABYSIT_PREFIX):
         return
 
     # ワーカーが書き換えられる端末タイトルは、窓口への発言に入れない。
