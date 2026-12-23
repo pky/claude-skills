@@ -62,6 +62,7 @@ xcrun simctl install <UDID> <DerivedData>/Build/Products/<構成名>-iphonesimul
 - タップは mobile_click_on_screen_at_coordinates、スクロールは mobile_swipe_on_screen、文字入力は mobile_type_keys
 - 画面遷移のたびにスクリーンショットを撮り直す
 - アプリ起動直後は画面が白紙のことがある。白紙なら描画待ちとみなし、同じ台でもう一度撮り直してから判断する
+- UI を変えた画面では、通常のデータに加えて、データが空のとき、読み込みや通信がエラーのとき、文字列が長いときも表示して撮り、崩れや表示の抜けがないかを確かめる。アプリの操作やテストデータで作れない状態は、作れなかったと 6 の報告に書く
 
 ## 4e. e2e のあるリポジトリで確認する
 
