@@ -16,10 +16,6 @@ def herdr(*args):
     return json.loads(result.stdout).get("result")
 
 
-def one_line(value):
-    return " ".join(value.split()) if isinstance(value, str) else ""
-
-
 def main():
     # 入力は使わないが、hook の stdin は読み切っておく。
     sys.stdin.read()
@@ -35,14 +31,8 @@ def main():
     if not worker or not worker.get("pane_id") or worker["pane_id"] == chief["pane_id"]:
         return
 
-    label = one_line(worker.get("terminal_title_stripped")) or "タイトルなし"
-    message = f"{PREFIX} {worker['pane_id']}（{label}）が止まりました"
-
-    # 利用者が窓口のペインで入力中かもしれないときは、入力欄に文字を足さず通知だけ出す。
-    if chief.get("focused"):
-        herdr("notification", "show", "ワーカーが止まりました",
-              "--body", f"{worker['pane_id']}（{label}）", "--sound", "done")
-        return
+    # ワーカーが書き換えられる端末タイトルは、窓口への発言に入れない。
+    message = f"{PREFIX} {worker['pane_id']} が止まりました"
 
     # blocked の窓口には herdr が送信を拒むので、権限の確認などの選択肢に文字は入らない。
     herdr("agent", "prompt", chief["pane_id"], message)
