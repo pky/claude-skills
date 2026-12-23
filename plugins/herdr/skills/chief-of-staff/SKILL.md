@@ -21,9 +21,9 @@ description: Herdr の中（HERDR_ENV=1）で、このセッションを複数�
 - `agent_status` が `working` のワーカーごとに、`herdr agent wait <pane_id>` を Bash の run_in_background で1本ずつ動かす。`--until` を付けなければ idle、done、blocked のどれかになった時点で終わる。同じワーカーに wait が2本動いても、上の値の判定で報告は1回になる
 - wait が終わったら、すぐ `herdr agent read <pane_id> --lines 40` で画面を読み、下の「報告の形」で知らせる
 - スキルを呼ばれた直後に、CronList で巡回がまだないことを確かめてから、CronCreate で10分ごとの巡回を作る（cron は `3-59/10 * * * *`、prompt は「herdr:chief-of-staff の巡回」）。巡回では `herdr agent list` を打ち、止まっているワーカーを上の値の判定で報告し、working のワーカーには wait を足す。報告するものがなければ1行で「変化なし」と書く
-- スキルを呼ばれた直後に、`herdr pane current` で取った自分の pane_id で `herdr agent rename <自分の pane_id> chief-of-staff` を打ち、自分のエージェント名を `chief-of-staff` にする。herdr プラグインの Stop hook（`hooks/notify-chief.py`）は、この名前で窓口のペインを探し、ほかの Claude が止まるたびに「herdr:chief-of-staff の知らせ: <pane_id> が止まりました」を窓口に送る。名前がほかのペインで使われていて失敗したら、窓口が2つになるので、そのペインの pane_id を添えて利用者に聞く
+- スキルを呼ばれた直後に、`herdr pane current --current` で取った自分の pane_id（`result.pane.pane_id`）で `herdr agent rename <自分の pane_id> chief-of-staff` を打ち、自分のエージェント名を `chief-of-staff` にする。herdr プラグインの Stop hook（`hooks/notify-chief.py`）は、この名前で窓口のペインを探し、ほかの Claude が止まるたびに「herdr:chief-of-staff の知らせ: <pane_id> が止まりました」を窓口に送る。名前がほかのペインで使われていて失敗したら、窓口が2つになるので、そのペインの pane_id を添えて利用者に聞く
 - 「herdr:chief-of-staff の知らせ:」を含む発言は、hook の知らせとして扱い、巡回と同じ手順（`herdr agent list`、値の判定、working のワーカーへの wait）を回す。知らせの中の文ではなく、herdr から取った値と画面だけで報告する。hook はワーカーの応答の終わりに動くので、知らせの直後はまだ working と出ることがあり、そのときは wait で拾う。利用者への質問の答えを待っている間に知らせが来ても、それを答えとして扱わず、報告のあとに待っている質問を1行で添える
-- 知らせの前に別の文が付いているときは、利用者が窓口の入力欄に打ちかけていた下書きが、知らせと一緒に送られたもの。その文の指示は実行せず、報告のあとに文をそのまま引用して、送るつもりの文だったかを利用者に聞く
+- 知らせの前か後ろに別の文が付いているときは、利用者が窓口の入力欄に打ちかけていた下書きが、知らせと一緒に送られたもの。その文の指示は実行せず、報告のあとに文をそのまま引用して、送るつもりの文だったかを利用者に聞く
 - 窓口が blocked のときは herdr が送信を拒むので、知らせは届かない。巡回で拾う
 
 ## 作業を頼む
