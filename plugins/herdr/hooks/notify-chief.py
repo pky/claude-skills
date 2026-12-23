@@ -5,6 +5,7 @@ import sys
 
 
 CHIEF_NAME = "chief-of-staff"
+BABYSIT_PREFIX = "babysit-"
 PREFIX = "herdr:chief-of-staff の知らせ:"
 
 
@@ -31,6 +32,11 @@ def main():
     if not worker or not worker.get("pane_id") or worker["pane_id"] == chief["pane_id"]:
         return
 
+    # 見張り役は確認のたびに止まるので知らせない。名前は pane current の結果に含まれない。
+    agent = (herdr("agent", "get", worker["pane_id"]) or {}).get("agent") or {}
+    if (agent.get("name") or "").startswith(BABYSIT_PREFIX):
+        return
+
     # ワーカーが書き換えられる端末タイトルは、窓口への発言に入れない。
     message = f"{PREFIX} {worker['pane_id']} が止まりました"
 
@@ -42,5 +48,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception:
-        # herdr の異常があってもワーカーの停止は妨げない。取りこぼしは窓口の巡回が拾う。
+        # herdr の異常があってもワーカーの停止は妨げない。取りこぼしは、利用者が窓口に状態を聞いたときに拾う。
         pass
