@@ -570,8 +570,8 @@ class ReplyShortTests(unittest.TestCase):
     def test_reply_context_exists(self):
         self.assertTrue(CONTEXT.is_file())
 
-    def test_reply_context_requires_conclusion_on_first_line(self):
-        self.assertIn("1行目に結論", CONTEXT.read_text(encoding="utf-8"))
+    def test_reply_context_requires_answer_on_first_line(self):
+        self.assertIn("1行目はその質問への答えだけ", CONTEXT.read_text(encoding="utf-8"))
 
     def test_reply_context_requires_at_most_five_lines(self):
         self.assertIn("5行以内", CONTEXT.read_text(encoding="utf-8"))
