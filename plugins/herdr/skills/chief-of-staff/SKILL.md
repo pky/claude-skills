@@ -48,7 +48,7 @@ description: Herdr の中（HERDR_ENV=1）で、このセッションを複数�
 - 使えるシェルには、次の順に1回の呼び出しに1つずつ打つ
   - `herdr agent start <topic> --kind claude --pane <pane_id>`。`agent_not_ready` で blocked になったら `herdr agent read` で画面を見る。フォルダの信頼の確認が出ていたら、そのフォルダで起動しない（信頼していないフォルダで起動しようとしている）
   - `herdr agent prompt <pane_id> "<送る文>" --wait --until working --timeout 30000`
-- 使えるワーカーには、了承を得ていれば先に `herdr agent prompt <pane_id> "/clear"` を `--wait` を付けずに打ち（/clear は応答を作らないので working にならず、`--wait` は失敗する）、`herdr agent read <pane_id> --lines 10` で前の会話が消えたことを確かめる。消えていなければ依頼を送らず、画面を引用して利用者に聞く。消えていたら `herdr agent prompt <pane_id> "<送る文>" --wait --until working --timeout 30000` を打つ
+- 使えるワーカーには、`/clear` の了承を得ていれば先に `herdr agent prompt <pane_id> "/clear"` を `--wait` を付けずに打ち（/clear は応答を作らないので working にならず、`--wait` は失敗する）、`herdr agent read <pane_id> --lines 10` で前の会話が消えたことを確かめる。消えていなければ依頼を送らず、画面を引用して利用者に聞く。消えていたら `herdr agent prompt <pane_id> "<送る文>" --wait --until working --timeout 30000` を打つ。`/clear` を使わない（関連する続きの依頼、または利用者が断った）ときは、確かめずに同じ `herdr agent prompt` を打つ
 - 送ったら wait を動かす
 - 途中のどれかが失敗したら、その先に進まず、同じコマンドも打ち直さない。`herdr agent read <pane_id> --lines 40` で画面を見て、Claude が起動しているか、依頼がもう入っているかを確かめてから、残りの手順だけを打つ。進め方が分からなければ、画面を引用して利用者に聞く
 
@@ -57,10 +57,10 @@ description: Herdr の中（HERDR_ENV=1）で、このセッションを複数�
 - 「送り先のペインを決める」で使えるペインがなかったときだけ、新しいタブを作る
 - 起動前に、何をさせるかを1行で利用者に見せ、了承を得てから起動する
 - 起動は次の順に、1回の呼び出しに1つずつ打つ
-  - `herdr pane split <自分の pane_id> --direction right --no-focus --cwd <対象リポジトリのメインの作業ツリー>`。返る pane_id で、すぐ `~/Documents/cos/log.md` に1行足す: `<YYYY-MM-DD HH:MM> <pane_id> <topic> <リポジトリ> <指示ファイル>`
+  - `herdr pane split <自分の pane_id> --direction right --no-focus --cwd <対象リポジトリのメインの作業ツリー>`。返る pane_id で、すぐ `~/Documents/cos/log.md` に1行足す: `<YYYY-MM-DD HH:MM> <pane_id> <topic> <リポジトリ> <指示ファイルか送った文>`
   - `herdr pane move <pane_id> --new-tab --label <topic> --no-focus`
   - `herdr agent start <topic> --kind claude --pane <pane_id>`。`agent_not_ready` で blocked になったら `herdr agent read` で画面を見る。フォルダの信頼の確認が出ていたら、そのフォルダで起動しない（信頼していないフォルダで起動しようとしている）
-  - `herdr agent prompt <pane_id> "<指示ファイルの絶対パス> を読んで、その指示に従って作業してください。止まるときは、完了か、利用者の判断が要るかを最後の1行に書いてください。" --wait --until working --timeout 30000`
+  - `herdr agent prompt <pane_id> "<送る文>" --wait --until working --timeout 30000`
 - 途中のどれかが失敗したら、その先に進まず、同じコマンドも打ち直さない。`herdr agent read <pane_id> --lines 40` で画面を見て、指示がもう入っているか、どこまで進んだかを確かめてから、残りの手順だけを打つ。進め方が分からなければ、画面を引用して利用者に聞く。split からやり直すと、ペインとタブが二重にできる
 - 起動したら wait を動かす。log.md に書くのは、どのワーカーが何のために立てたかと、利用者が決めたことだけにし、状態は書かない
 
