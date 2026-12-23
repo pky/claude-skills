@@ -39,7 +39,7 @@ description: Herdr の中（HERDR_ENV=1）で、このセッションを複数�
   - 使えない: 上の条件に当たらないワーカー、`working` か `blocked` のワーカー、シェル以外のプログラムが前面で動いているペイン
 - 利用者がペインを名指ししたら（「wC:pQ で」「1番で」など）、それが使えるワーカーか使えるシェルのときだけそこに送る。使えなければ理由と画面の引用を返す
 - 名指しがなければ、使えるシェル、使えるワーカーの順に推奨を1つ決める。どちらもないときだけ、下の「新しいタブで起動する」に進む
-- 送る前に、送り先の pane_id、タブ名、`foreground_cwd`、何を送るかを1行で利用者に見せ、了承を得る（ワーカーの中で cd した先は `foreground_cwd` に反映されないので、場所は利用者に確かめてもらう）。候補が複数あれば番号付きで並べ、推奨を添えて選んでもらう。使えるワーカーに送るときは、前の作業と関係のない依頼なら先に `/clear` を送ることも同じ1行で聞く
+- 送る前に、送り先の pane_id、タブ名、`foreground_cwd`、何を送るかを1行で利用者に見せ、了承を得る（ワーカーの中で cd した先は `foreground_cwd` に反映されないので、場所は利用者に確かめてもらう）。候補が複数あれば番号付きで並べ、推奨を添えて選んでもらう。使えるワーカーに前の作業と関係のない依頼を送るときは、先に `/clear` を送ることを同じ1行に知らせとして書き、`/clear` を送ってよいかは聞かない
 
 ### 開いているペインに送る
 
@@ -48,7 +48,7 @@ description: Herdr の中（HERDR_ENV=1）で、このセッションを複数�
 - 使えるシェルには、次の順に1回の呼び出しに1つずつ打つ
   - `herdr agent start <topic> --kind claude --pane <pane_id>`。`agent_not_ready` で blocked になったら `herdr agent read` で画面を見る。フォルダの信頼の確認が出ていたら、そのフォルダで起動しない（信頼していないフォルダで起動しようとしている）
   - `herdr agent prompt <pane_id> "<送る文>" --wait --until working --timeout 30000`
-- 使えるワーカーには、`/clear` の了承を得ていれば先に `herdr agent prompt <pane_id> "/clear"` を `--wait` を付けずに打ち（/clear は応答を作らないので working にならず、`--wait` は失敗する）、`herdr agent read <pane_id> --lines 10` で前の会話が消えたことを確かめる。消えていなければ依頼を送らず、画面を引用して利用者に聞く。消えていたら `herdr agent prompt <pane_id> "<送る文>" --wait --until working --timeout 30000` を打つ。`/clear` を使わない（関連する続きの依頼、または利用者が断った）ときは、確かめずに同じ `herdr agent prompt` を打つ
+- 使えるワーカーには、前の作業と関係のない依頼なら先に `herdr agent prompt <pane_id> "/clear"` を `--wait` を付けずに打ち（/clear は応答を作らないので working にならず、`--wait` は失敗する）、`herdr agent read <pane_id> --lines 10` で前の会話が消えたことを確かめる。消えていなければ依頼を送らず、画面を引用して利用者に聞く。消えていたら `herdr agent prompt <pane_id> "<送る文>" --wait --until working --timeout 30000` を打つ。関連する続きの依頼のときと、利用者が `/clear` しないでと言ったときは、`/clear` を送らず、確かめずに同じ `herdr agent prompt` を打つ
 - 途中のどれかが失敗したら、その先に進まず、同じコマンドも打ち直さない。`herdr agent read <pane_id> --lines 40` で画面を見て、Claude が起動しているか、依頼がもう入っているかを確かめてから、残りの手順だけを打つ。進め方が分からなければ、画面を引用して利用者に聞く
 
 ### 新しいタブで起動する
