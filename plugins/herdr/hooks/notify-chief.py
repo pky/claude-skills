@@ -6,7 +6,6 @@ import sys
 
 CHIEF_NAME = "chief-of-staff"
 BABYSIT_PREFIX = "babysit-"
-PREFIX = "herdr:chief-of-staff の知らせ:"
 
 
 def herdr(*args):
@@ -32,16 +31,13 @@ def main():
     if not worker or not worker.get("pane_id") or worker["pane_id"] == chief["pane_id"]:
         return
 
-    # 見張り役は確認のたびに止まるので知らせない。名前は pane current の結果に含まれない。
+    # 見張り役は確認のたびに止まるので通知しない。名前は pane current の結果に含まれない。
     agent = (herdr("agent", "get", worker["pane_id"]) or {}).get("agent") or {}
     if (agent.get("name") or "").startswith(BABYSIT_PREFIX):
         return
 
-    # ワーカーが書き換えられる端末タイトルは、窓口への発言に入れない。
-    message = f"{PREFIX} {worker['pane_id']} が止まりました"
-
-    # blocked の窓口には herdr が送信を拒むので、権限の確認などの選択肢に文字は入らない。
-    herdr("agent", "prompt", chief["pane_id"], message)
+    # 窓口の入力欄には打ち込まない。利用者の打ちかけの文とつながるため。
+    herdr("notification", "show", f"{worker['pane_id']} が止まりました", "--sound", "done")
 
 
 if __name__ == "__main__":
