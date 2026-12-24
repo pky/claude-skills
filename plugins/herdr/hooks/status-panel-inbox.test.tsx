@@ -42,6 +42,7 @@ function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?
   const clock = mock.clock(on, { now })
   mock.env(on, { HERDR_ENV: '1', HOME: '/home/user', HERDR_BIN_PATH: '/bin/herdr' })
   const agents = [worker(first, 10), worker(second, 20, 'idle')]
+  const tabs: { tab_id: string; label: string }[] = []
   const screens = new Map<string, string>()
   const reads: string[] = []
   const files = new Map<string, string>()
@@ -78,6 +79,9 @@ function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?
       if (delay) await clock.sleep(delay)
       if (failures.delete('current')) return result('', 1)
       return json({ pane: { pane_id: current } })
+    }
+    if (noun === 'tab' && verb === 'list') {
+      return failures.has('tabs') ? result('', 1) : json({ type: 'tab_list', tabs })
     }
     if (noun === 'agent' && verb === 'list') {
       lists.push(clock.now())
@@ -205,10 +209,58 @@ function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?
   }
   return {
     delays, drafts, turns, filesAtTurn, prompts, ends, checks, lists, renames, versions,
-    agents, clock, screens, reads, files, fileReads, writes, commands, recorded,
+    agents, tabs, clock, screens, reads, files, fileReads, writes, commands, recorded,
     failures, inbox, start, move, clear, submit, mount, draw,
   }
 }
+
+test('タブ名でワーカーを見分け、改名とタブの終了後もペインごとに応答の全文を残す', async ($, on) => {
+  const h = setup($, on)
+  const third = 'wC:p3'
+  h.tabs.push({ tab_id: 't1', label: 'タブ1' }, { tab_id: 't2', label: 'タブ2' })
+  h.agents[0]!.tab_id = 't1'
+  h.agents[1]!.tab_id = 't2'
+  h.agents.push({ ...worker(third, 30), tab_id: 't1' })
+  h.screens.set(first, '⏺ 図を作成')
+  h.screens.set(second, '⏺ 図を更新')
+  h.screens.set(third, '⏺ すべての図を確認して\n  説明文を修正しました。')
+  const full = 'すべての図を確認して説明文を修正しました。'
+  await h.start()
+  expect(await h.draw()).toContain('あなたの番31タブ1図を作成2タブ2図を更新3タブ1' + full)
+  expect(h.inbox()?.items).toMatchObject([
+    { pane: first, tab: { id: 't1', label: 'タブ1' } },
+    { pane: second, tab: { id: 't2', label: 'タブ2' } },
+    { pane: third, tab: { id: 't1', label: 'タブ1' }, text: full },
+  ])
+  await h.clock.advance(10000)
+  expect(h.writes).toEqual([inboxPath, backup])
+  await h.submit('1 見た')
+  expect(h.inbox()?.items.map(i => i.pane)).toEqual([second, third])
+  await h.clock.advance(5000)
+  expect(await h.draw()).toContain('あなたの番22タブ2図を更新3タブ1' + full)
+
+  h.tabs[0]!.label = 'タブ3'
+  await h.clock.advance(5000)
+  expect(await h.draw()).toContain('3タブ3' + full)
+  expect(h.inbox()?.items[1]).toMatchObject({ tab: { id: 't1', label: 'タブ3' } })
+  h.agents.splice(0)
+  h.tabs.splice(0)
+  await h.clock.advance(5000)
+  expect(await h.draw()).toContain('あなたの番22タブ2図を更新3タブ3' + full)
+
+  h.tabs.push({ tab_id: 't4', label: 'タブ4' })
+  h.agents.push({ ...worker('wC:p4', 0, 'idle'), tab_id: 't4', cwd: '/works/repo-a' })
+  h.screens.set('wC:p4', '▐▛███▜▌ Claude Code')
+  await h.clock.advance(5000)
+  expect(await h.draw()).toContain('用事なしタブ4')
+  h.agents[0]!.agent_status = 'working'
+  h.failures.add('tabs')
+  await h.clock.advance(5000)
+  const panel = await h.draw()
+  expect(panel).toContain('あなたの番22タブ2図を更新3タブ3' + full)
+  expect(panel).toContain('作業中1repo-a図の確認')
+  expect(h.inbox()?.items.map(i => i.pane)).toEqual([second, third])
+})
 
 test('宣言なしの完了を入力欄の作業中という返答案で取りこぼさない', async ($, on) => {
   const h = setup($, on)

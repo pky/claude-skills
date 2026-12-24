@@ -40,6 +40,23 @@ async function readAgents($: EngineInterface, binary: string, timeoutMs = 5000):
   return agents
 }
 
+async function readTabs($: EngineInterface, binary: string) {
+  const labels = new Map<string, string>()
+  try {
+    const { tabs } = await herdr($, binary, 5000, 'tab', 'list')
+    if (Array.isArray(tabs)) {
+      for (const tab of tabs) {
+        if (isRecord(tab) && typeof tab.tab_id === 'string' && typeof tab.label === 'string' && tab.label.trim()) {
+          labels.set(tab.tab_id, tab.label)
+        }
+      }
+    }
+  } catch {
+    // タブ一覧を取得できないときは保存済みの名前かリポジトリ名を使う。
+  }
+  return labels
+}
+
 async function readEntries($: EngineInterface, path: string): Promise<Entries> {
   if (!await $.fs.exists(path)) return {}
   const entries = JSON.parse(await $.fs.read(path))
@@ -51,34 +68,37 @@ async function readEntries($: EngineInterface, path: string): Promise<Entries> {
   return entries as Entries
 }
 
-function classify(agents: Agent[], current: string, entries: Entries, inbox: InboxStore): StatusPanel {
+function classify(
+  agents: Agent[], current: string, entries: Entries, inbox: InboxStore, tabs: Map<string, string>,
+): StatusPanel {
   const asks: StatusRow[] = []
   const done: StatusRow[] = []
   const working: StatusRow[] = []
   const reviews: StatusRow[] = []
-  const idle = new Set<string>()
+  const idle: { repo: string; name: string }[] = []
   for (const a of agents) {
     if (a.agent !== 'claude' || a.pane_id === current) continue
     const { task, ask, seq } = entries[a.pane_id] ?? {}
-    const name = repoName(a, entries)
+    const repo = repoName(a, entries)
+    const name = tabs.get(a.tab_id) ?? repo
     const blocked = a.agent_status === 'blocked'
 
     if (a.name?.startsWith('babysit-')) {
-      if (blocked) asks.push({ repo: name, text: '権限の確認に答える' })
-      else reviews.push({ repo: name, text: '#' + (a.name.match(/\d+$/)?.[0] ?? '') })
+      if (blocked) asks.push({ repo, name, text: '権限の確認に答える' })
+      else reviews.push({ repo, name, text: '#' + (a.name.match(/\d+$/)?.[0] ?? '') })
     } else if (blocked) {
       const text = seq !== undefined && seq === a.state_change_seq && ask
-      asks.push({ repo: name, text: text || '確認か質問に答える' })
+      asks.push({ repo, name, text: text || '確認か質問に答える' })
     } else if (a.agent_status === 'working' || inbox.paused.has(a.pane_id)) {
-      working.push({ repo: name, text: task || a.terminal_title_stripped || '' })
+      working.push({ repo, name, text: task || a.terminal_title_stripped || '' })
     } else {
-      idle.add(name)
+      idle.push({ repo, name })
     }
   }
 
   for (const item of inbox.unsaved) {
     const section = item.done ? done : asks
-    section.push({ repo: item.repo, text: itemText(item, entries) })
+    section.push({ repo: item.repo, name: item.tab?.label ?? item.repo, text: itemText(item, entries) })
   }
   const rows = new Map<string, { row: StatusRow; done?: boolean }>()
   for (const item of inbox.items) {
@@ -86,7 +106,7 @@ function classify(agents: Agent[], current: string, entries: Entries, inbox: Inb
     const sequences = rows.get(key)?.row.inbox?.sequences ?? []
     sequences.push(item.seq)
     const row = {
-      repo: item.repo, text: itemText(item, entries),
+      repo: item.repo, name: item.tab?.label ?? item.repo, text: itemText(item, entries),
       inbox: { key, n: item.n, pane: item.pane, sequences },
     }
     rows.set(key, { row, done: item.done })
@@ -95,9 +115,10 @@ function classify(agents: Agent[], current: string, entries: Entries, inbox: Inb
     const section = group.done ? done : asks
     section.push(group.row)
   }
-  for (const row of [...asks, ...done, ...working, ...reviews]) idle.delete(row.repo)
+  const busy = new Set([...asks, ...done, ...working, ...reviews].map(row => row.repo))
+  const idleNames = new Set(idle.filter(row => !busy.has(row.repo)).map(row => row.name))
   return {
-    asks, done, working, idle: [...idle], warning: '',
+    asks, done, working, idle: [...idleNames], warning: '',
     reviews: reviews.filter(review => !asks.some(ask =>
       ask.repo === review.repo && ask.text.match(/#\d+/g)?.includes(review.text)
     )),
@@ -228,9 +249,10 @@ async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
         !a.name?.startsWith('babysit-'))
       runtime.timer ??= $.clock.every(5000, () => refresh($, runtime))
       const inbox = runtime.inbox
-      await refreshInbox($, inbox, agents, workers, entries)
+      const tabs = await readTabs($, runtime.binary)
+      await refreshInbox($, inbox, agents, workers, entries, tabs)
       await save($, {
-        ...classify(agents, current, entries, inbox),
+        ...classify(agents, current, entries, inbox, tabs),
         warning: [warning, inbox.warning].filter(Boolean).join('\n'),
       })
       if (shouldOpen) await open($, runtime, false)
@@ -464,7 +486,7 @@ export const register: Register = on => {
         </Box>
       )
     }
-    const repoWidth = Math.min(13, Math.floor(e.props.bodyColumns / 3))
+    const nameWidth = Math.floor(e.props.bodyColumns / 3)
     return (
       <Box flexDirection="column" gap={1}>
         {groups.map(({ title, color, rows }) =>
@@ -472,14 +494,14 @@ export const register: Register = on => {
             <Text color={color} weight={color === 'success' ? undefined : 'bold'} wrap="truncate-end">
               {title} {rows.length}
             </Text>
-            {rows.map(({ repo, text, inbox }) =>
-              <Box flexDirection="row" paddingLeft={2} gap={2}>
+            {rows.map(({ name, text, inbox }, i) =>
+              <Box flexDirection="row" alignItems="flex-start" marginTop={i ? 1 : 0} paddingLeft={2} gap={2}>
                 {inbox?.n !== undefined && <Box width={3} flexShrink={0}><Text>{inbox.n}</Text></Box>}
-                <Box width={repoWidth} flexShrink={0}>
-                  <Text wrap="truncate-end">{repo.replace(/\s+/g, ' ')}</Text>
+                <Box width={nameWidth} flexShrink={0}>
+                  <Text wrap="wrap">{name.replace(/\s+/g, ' ')}</Text>
                 </Box>
                 <Box flexGrow={1} flexShrink={1}>
-                  <Text wrap="truncate-end">{text.replace(/\s+/g, ' ')}</Text>
+                  <Text wrap="wrap">{text.replace(/\s+/g, ' ')}</Text>
                 </Box>
                 {inbox && inbox.sequences.length > 1 &&
                   <Box flexShrink={0}><Text>ほか{inbox.sequences.length - 1}件</Text></Box>}
@@ -492,9 +514,9 @@ export const register: Register = on => {
             )}
           </Box>
         )}
-        {idle.length > 0 && <Text color="subtle" wrap="truncate-end">用事なし  {idle.join(', ')}</Text>}
+        {idle.length > 0 && <Text color="subtle" wrap="wrap">用事なし  {idle.join(', ')}</Text>}
         {warning && warning.split('\n').map(line =>
-          <Text color="warning" wrap="truncate-end">{line}</Text>
+          <Text color="warning" wrap="wrap">{line}</Text>
         )}
       </Box>
     )

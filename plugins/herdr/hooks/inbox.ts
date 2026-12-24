@@ -20,6 +20,7 @@ type Item = {
   pane: string
   seq: number
   repo: string
+  tab?: { id: string; label: string }
   text: string
   reply: boolean
   done?: boolean
@@ -68,6 +69,8 @@ function validInbox(value: unknown): value is Inbox {
         (item.n !== undefined && (typeof item.n !== 'number' || !Number.isInteger(item.n) || item.n < 1 || item.n > 999)) ||
         !Number.isSafeInteger(item.seq) || !Number.isSafeInteger(item.at) ||
         (item.stoppedAt !== undefined && !Number.isSafeInteger(item.stoppedAt)) ||
+        (item.tab !== undefined && (!isRecord(item.tab) || typeof item.tab.id !== 'string' ||
+          typeof item.tab.label !== 'string')) ||
         typeof item.repo !== 'string' || typeof item.text !== 'string' || typeof item.reply !== 'boolean' ||
         (item.done !== undefined && typeof item.done !== 'boolean') || (item.reply && item.done)) return false
     const row = rowKey(item.pane, item.done)
@@ -124,20 +127,23 @@ function parseAnswer(screen: string, fromScreen = true): Answer {
       return { empty: true, declared: false, reply: false, paused: false, text: '' }
     }
   }
-  let paragraph: string[] = []
+  const raw: string[] = []
   while (lines.length) {
     const line = lines.pop()!
     if (!line.trim() || (fromScreen && /^\s*✻|^ {30}/.test(line))) {
-      if (paragraph.length) break
+      if (raw.length) break
       continue
     }
     if (fromScreen && /^\s*※ recap:/.test(line)) {
-      paragraph.length = 0
+      raw.length = 0
       continue
     }
-    const plain = fromScreen ? line : plainLine(line)
-    paragraph.unshift(plain.replace(/^(?:[⏺\s-]|\*(?!\*))+(?!\*)/, '').trimEnd())
+    raw.unshift(line)
   }
+  let paragraph = raw.map(line => {
+    const plain = fromScreen ? line : plainLine(line)
+    return plain.replace(/^(?:[⏺\s-]|\*(?!\*))+(?!\*)/, '').trimEnd()
+  })
   if (!paragraph.length || (fromScreen && /^[▐▝][▛▜█▀▝]/.test(paragraph[0]!))) {
     // 応答がないときも画面の読み取り失敗と同じく、完了を保留しない。
     return { declared: true, reply: false, paused: false, text: '' }
@@ -162,9 +168,12 @@ function parseAnswer(screen: string, fromScreen = true): Answer {
   }
   const text = paragraph.join('').replace(/[。）」』】〉》〕］)\]]+$/, '')
   const question = /[?？]/.test(text)
-  const firstLine = fromScreen ? paragraph[0] : paragraph.find(line => !line.startsWith('```'))
+  const start = fromScreen ? 0 : paragraph.findIndex(line => !line.startsWith('```'))
+  const end = raw.findIndex((line, i) => i > start &&
+    (/^\s*(?:[-*]|\d+\.)\s/.test(line) || paragraph[i]!.startsWith('```')))
+  const summary = start < 0 ? '' : paragraph.slice(start, end < 0 ? undefined : end).join('')
   return {
-    declared: false, reply: false, text: firstLine || '', question,
+    declared: false, reply: false, text: summary, question,
     paused: !question &&
       (/^(作業中|完了待ち)(?:$|[（(。:：])/.test(text) || /完了待ち(?:です)?$/.test(text)),
   }
@@ -540,7 +549,9 @@ async function cleanup($: EngineInterface, store: InboxStore, files: FileRecord[
   }
 }
 
-export async function refresh($: EngineInterface, store: InboxStore, agents: Agent[], workers: Agent[], entries: Entries) {
+export async function refresh(
+  $: EngineInterface, store: InboxStore, agents: Agent[], workers: Agent[], entries: Entries, tabs: Map<string, string>,
+) {
   const [snapshot, clears, replies, finishes] = await Promise.all([
     readInbox($, store.root + '/inbox.json'),
     records($, store.root, 'cleared').catch(() => ({ files: [], invalid: true })),
@@ -553,6 +564,12 @@ export async function refresh($: EngineInterface, store: InboxStore, agents: Age
   }
   const codexTabs = new Set(agents.filter(a => a.agent === 'codex' && a.agent_status === 'working').map(a => a.tab_id))
   const byPane = new Map(workers.map(a => [a.pane_id, a]))
+  const updateTab = (item: Item) => {
+    const id = byPane.get(item.pane)?.tab_id ?? item.tab?.id
+    if (id === undefined) return
+    const label = tabs.get(id)
+    if (label && (item.tab?.id !== id || item.tab.label !== label)) item.tab = { id, label }
+  }
   const excluded = new Set(agents.filter(a => a.agent === 'claude' && !byPane.has(a.pane_id)).map(a => a.pane_id))
   const processed = (file: FileRecord) => store.processedMarkers.get(file.path) === file.at
   const finished = (finishes.files as Finished[]).filter(file => !processed(file)).sort((a, b) => a.at - b.at)
@@ -654,6 +671,7 @@ export async function refresh($: EngineInterface, store: InboxStore, agents: Age
       if (paused && waiting(store, pane, commandWait ? previous.seq : seq, answer, now)) continue
       addItem(inbox, entries, agent, seq, { ...answer, paused }, now)
     }
+    inbox.items.forEach(updateTab)
     additions.push(...inbox.items.slice(start))
   }, () => {
     // 本体の保存後にバックアップや記録の削除が失敗しても二重登録しない。
@@ -683,10 +701,12 @@ export async function refresh($: EngineInterface, store: InboxStore, agents: Age
         continue
       }
       const text = answer.text || agent.terminal_title_stripped?.trim() || '結果を確かめる'
-      store.unsaved.push({
+      const item: Item = {
         pane: agent.pane_id, seq: agent.completion_seq!, repo: repoName(agent, entries),
         text, done: answer.done, reply: answer.reply, at: now,
-      })
+      }
+      updateTab(item)
+      store.unsaved.push(item)
     }
   }
   if (finishes.invalid) store.warning = [store.warning, 'finished を読めません'].filter(Boolean).join('\n')
