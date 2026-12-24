@@ -1,0 +1,502 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register, Timer } from 'claude-code'
+import {
+  acknowledge, attachSequence, dismiss, InboxStore, isRecord, itemText, recordClear, recordFinish, recordReply,
+  refresh as refreshInbox, repoName, rowKey, sentClear,
+} from './inbox'
+import type { Agent, Entries } from './inbox'
+import type { StatusPanel, StatusRow } from '../types'
+
+const CHIEF = 'chief-of-staff'
+const PANE = { id: 'cos-status', title: '作業状況', columns: 56 }
+const status = atom({ plugin: 'herdr', key: 'status' }, {
+  asks: [], done: [], working: [], reviews: [], idle: [], warning: '',
+})
+
+async function herdr($: EngineInterface, binary: string, timeoutMs: number, ...args: string[]) {
+  const run = await $.process.run([binary, ...args], { timeoutMs })
+  if (run.exitCode !== 0 || run.isStdoutTruncated) throw new Error()
+  return JSON.parse(run.stdout).result
+}
+
+async function currentPane($: EngineInterface, binary: string, timeoutMs = 5000): Promise<string> {
+  const { pane } = await herdr($, binary, timeoutMs, 'pane', 'current', '--current')
+  const id = pane.pane_id
+  if (typeof id !== 'string' || !id || id.includes('/')) throw new Error()
+  return id
+}
+
+async function readAgents($: EngineInterface, binary: string, timeoutMs = 5000): Promise<Agent[]> {
+  const { agents } = await herdr($, binary, timeoutMs, 'agent', 'list')
+  if (!Array.isArray(agents) || !agents.every(a =>
+    isRecord(a) && typeof a.agent === 'string' && typeof a.agent_status === 'string' &&
+    typeof a.pane_id === 'string' && a.pane_id &&
+    [a.name, a.cwd, a.foreground_cwd, a.tab_id, a.terminal_title_stripped].every(
+      value => value == null || typeof value === 'string',
+    ) && [a.state_change_seq, a.completion_seq].every(
+      value => value == null || typeof value === 'number',
+    )
+  )) throw new Error()
+  return agents
+}
+
+async function readEntries($: EngineInterface, path: string): Promise<Entries> {
+  if (!await $.fs.exists(path)) return {}
+  const entries = JSON.parse(await $.fs.read(path))
+  if (!isRecord(entries) || !Object.values(entries).every(entry =>
+    isRecord(entry) && [entry.repo, entry.task, entry.ask].every(
+      value => value === undefined || typeof value === 'string',
+    ) && (entry.seq === undefined || typeof entry.seq === 'number')
+  )) throw new Error()
+  return entries as Entries
+}
+
+function classify(agents: Agent[], current: string, entries: Entries, inbox: InboxStore): StatusPanel {
+  const asks: StatusRow[] = []
+  const done: StatusRow[] = []
+  const working: StatusRow[] = []
+  const reviews: StatusRow[] = []
+  const idle = new Set<string>()
+  for (const a of agents) {
+    if (a.agent !== 'claude' || a.pane_id === current) continue
+    const { task, ask, seq } = entries[a.pane_id] ?? {}
+    const name = repoName(a, entries)
+    const blocked = a.agent_status === 'blocked'
+
+    if (a.name?.startsWith('babysit-')) {
+      if (blocked) asks.push({ repo: name, text: '権限の確認に答える' })
+      else reviews.push({ repo: name, text: '#' + (a.name.match(/\d+$/)?.[0] ?? '') })
+    } else if (blocked) {
+      const text = seq !== undefined && seq === a.state_change_seq && ask
+      asks.push({ repo: name, text: text || '確認か質問に答える' })
+    } else if (a.agent_status === 'working' || inbox.paused.has(a.pane_id)) {
+      working.push({ repo: name, text: task || a.terminal_title_stripped || '' })
+    } else {
+      idle.add(name)
+    }
+  }
+
+  for (const item of inbox.unsaved) {
+    const section = item.done ? done : asks
+    section.push({ repo: item.repo, text: itemText(item, entries) })
+  }
+  const rows = new Map<string, { row: StatusRow; done?: boolean }>()
+  for (const item of inbox.items) {
+    const key = rowKey(item.pane, item.done)
+    const sequences = rows.get(key)?.row.inbox?.sequences ?? []
+    sequences.push(item.seq)
+    const row = {
+      repo: item.repo, text: itemText(item, entries),
+      inbox: { key, n: item.n, pane: item.pane, sequences },
+    }
+    rows.set(key, { row, done: item.done })
+  }
+  for (const group of rows.values()) {
+    const section = group.done ? done : asks
+    section.push(group.row)
+  }
+  for (const row of [...asks, ...done, ...working, ...reviews]) idle.delete(row.repo)
+  return {
+    asks, done, working, idle: [...idle], warning: '',
+    reviews: reviews.filter(review => !asks.some(ask =>
+      ask.repo === review.repo && ask.text.match(/#\d+/g)?.includes(review.text)
+    )),
+  }
+}
+
+async function save($: EngineInterface, panel: StatusPanel) {
+  if (JSON.stringify(await read($, status)) !== JSON.stringify(panel)) {
+    await update($, status, () => panel)
+  }
+}
+
+type Runtime = {
+  binary: string
+  path: string
+  root: string
+  cwd: string
+  inbox: InboxStore
+  agents: Agent[]
+  paneId?: string
+  poll?: AbortController
+  closed: boolean
+  opening: boolean
+  refreshing: boolean
+  timer?: Timer
+  retry?: Timer
+  retries: number
+  pendingRenames?: Set<string>
+}
+
+function renameTarget(command: string, binary: string) {
+  const args = command.match(/"[^"]*"|'[^']*'|\S+/g) ?? []
+  const [executable, noun, verb, pane, name, ...extra] = args
+    .map(arg => arg.replace(/^(['"])(.*)\1$/, '$2'))
+  const variable = !args[0]?.startsWith("'") &&
+    (executable === '$HERDR_BIN_PATH' || executable === '${HERDR_BIN_PATH}')
+  const filename = (variable ? binary : executable)?.split('/').pop()
+  if ((filename === 'herdr' || filename === binary.split('/').pop()) &&
+      noun === 'agent' && verb === 'rename' &&
+      name === CHIEF && extra.length === 0) return pane
+}
+
+function clearTarget(command: string, agents: Agent[]) {
+  if (!command.includes('/clear')) return
+  const calls = [...command.matchAll(
+    /(?:^|[\s(;&|])["']?(?:[^\s"']*\/)?(?:herdr|\$HERDR_BIN_PATH|\$\{HERDR_BIN_PATH\})["']?\s+(?:agent\s+(?:prompt|send)|pane\s+(?:run|send-text))\s+("[^"]*"|'[^']*'|[^\s;&|)]+)/g,
+  )]
+  if (!calls.length) return
+  if (calls.length !== 1) return '*'
+  const target = calls[0]![1]!.replace(/^(['"])(.*)\1$/, '$2')
+  if (!target || /[\s$\x60;|&*?]/.test(target) || target.startsWith('-')) return '*'
+  if (target.includes(':')) return target
+  const matches = agents.filter(a => a.name === target || a.pane_id === target)
+  return matches.length === 1 ? matches[0]!.pane_id : '*'
+}
+
+async function open($: EngineInterface, runtime: Runtime, checkPlacement: boolean) {
+  if (!runtime.timer || runtime.closed || runtime.opening) return
+  runtime.opening = true
+  try {
+    if (checkPlacement && (await $.ui.panes()).some(p => p.id === PANE.id && p.isPlaced)) return
+    if (runtime.timer && !runtime.closed) await $.ui.open(PANE)
+  } catch {
+    // 次の送信で再試行する。
+  } finally {
+    runtime.opening = false
+  }
+}
+
+async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
+  if (command !== undefined) {
+    // 同時に完了した Bash のうち、名前を付け直したペインをすべて確認する。
+    runtime.pendingRenames ??= new Set()
+    const target = renameTarget(command, runtime.binary)
+    if (target) runtime.pendingRenames.add(target)
+  }
+  if (runtime.refreshing) return
+  runtime.refreshing = true
+  try {
+    do {
+      const renames = runtime.pendingRenames
+      runtime.pendingRenames = undefined
+      let agents: Agent[]
+      let current: string
+      try {
+        current = await currentPane($, runtime.binary)
+        runtime.paneId = current
+        agents = await readAgents($, runtime.binary)
+      } catch {
+        if (runtime.timer) {
+          await save($, {
+            ...await read($, status),
+            warning: 'herdr を読めません。表示は古い可能性があります',
+          })
+        } else if (!runtime.retry && runtime.retries < 3) {
+          runtime.retries++
+          runtime.retry = $.clock.after(5000, () => {
+            runtime.retry = undefined
+            return refresh($, runtime)
+          })
+        }
+        continue
+      }
+
+      runtime.retry?.cancel()
+      runtime.retry = undefined
+      runtime.retries = 0
+      runtime.agents = agents
+      if (!agents.some(a => a.name === CHIEF && a.pane_id === current)) {
+        if (runtime.timer) {
+          runtime.timer.cancel()
+          runtime.timer = undefined
+          await $.ui.close({ id: PANE.id })
+        }
+        continue
+      }
+
+      const shouldOpen = !runtime.timer || (runtime.closed && renames?.has(current))
+      if (shouldOpen) runtime.closed = false
+      let entries: Entries = {}
+      let warning = ''
+      try {
+        entries = await readEntries($, runtime.path)
+      } catch {
+        warning = 'panel.json を読めません'
+      }
+      const workers = agents.filter(a => a.agent === 'claude' && a.pane_id !== current &&
+        !a.name?.startsWith('babysit-'))
+      runtime.timer ??= $.clock.every(5000, () => refresh($, runtime))
+      const inbox = runtime.inbox
+      await refreshInbox($, inbox, agents, workers, entries)
+      await save($, {
+        ...classify(agents, current, entries, inbox),
+        warning: [warning, inbox.warning].filter(Boolean).join('\n'),
+      })
+      if (shouldOpen) await open($, runtime, false)
+    } while (runtime.pendingRenames)
+  } catch {
+    // パネルの更新に失敗してもセッションを続行する。
+  } finally {
+    runtime.refreshing = false
+  }
+}
+
+async function currentWorker($: EngineInterface, runtime: Runtime) {
+  if (await $.session.surface() === null || !await $.fs.exists(runtime.root)) return
+  const [pane, agents] = await Promise.all([
+    currentPane($, runtime.binary, 500).catch(() => runtime.paneId),
+    readAgents($, runtime.binary, 500).catch(() => runtime.agents),
+  ])
+  if (!pane) return
+  const worker = agents.find(a => a.pane_id === pane)
+  if (worker?.name === CHIEF || worker?.name?.startsWith('babysit-')) return
+  return { pane, worker }
+}
+
+async function recordWorkerFinish(
+  $: EngineInterface, runtime: Runtime, answer: string, aborted: boolean, signal: AbortSignal,
+) {
+  const current = await currentWorker($, runtime)
+  if (!current) return
+  const { pane, worker } = current
+  const cwd = worker?.foreground_cwd || worker?.cwd || runtime.cwd
+  return recordFinish($, runtime.root, pane, cwd, worker?.terminal_title_stripped || '', answer, aborted, signal)
+}
+
+async function recordWorkerReply($: EngineInterface, runtime: Runtime) {
+  const at = await $.clock.now()
+  const current = await currentWorker($, runtime)
+  if (current) await recordReply($, runtime.root, current.pane, at)
+}
+
+async function pollSequence(
+  $: EngineInterface, binary: string, record: { path: string; data: { pane: string; at: number } }, signal: AbortSignal,
+) {
+  const deadline = record.data.at + 5000
+  while (!signal.aborted) {
+    await $.clock.sleep(300, { signal })
+    if (signal.aborted || await $.clock.now() >= deadline) return
+    const agents = await readAgents($, binary, 500).catch(() => [])
+    if (signal.aborted || await $.clock.now() >= deadline) return
+    const agent = agents.find(a => a.pane_id === record.data.pane)
+    const seq = agent?.completion_seq
+    if (seq == null || !Number.isSafeInteger(seq) || (agent?.agent_status !== 'idle' && agent?.agent_status !== 'done')) {
+      continue
+    }
+    await attachSequence($, record, seq, signal)
+    return
+  }
+}
+
+async function recordWorkerClear($: EngineInterface, runtime: Runtime) {
+  const at = await $.clock.now()
+  if (await $.session.surface() === null || !await $.fs.exists(runtime.root)) return
+  const [id, agents] = await Promise.all([
+    currentPane($, runtime.binary, 800).catch(() => runtime.paneId),
+    readAgents($, runtime.binary, 800).catch(() => []),
+  ])
+  if (!id) return
+  const agent = agents.find(a => a.pane_id === id)
+  if (agent?.name === CHIEF || runtime.agents.some(a => a.pane_id === id && a.name === CHIEF)) return
+  const seq = agent?.completion_seq
+  await recordClear($, runtime.root, id, Number.isSafeInteger(seq) ? seq : undefined, at)
+}
+
+export const register: Register = on => {
+  const runtime: Runtime = {
+    binary: 'herdr', root: '', path: '', cwd: '', inbox: new InboxStore('', 'herdr'),
+    agents: [], retries: 0, closed: false, opening: false, refreshing: false,
+  }
+
+  on('session.start', async ($, e, next) => {
+    const result = await next(e)
+    if (e.isInteractive) {
+      try {
+        if (await $.env.get('HERDR_ENV') === '1') {
+          runtime.binary = await $.env.get('HERDR_BIN_PATH') || 'herdr'
+          runtime.cwd = e.cwd
+          runtime.root = `${await $.env.get('HOME')}/Documents/cos`
+          runtime.path = runtime.root + '/panel.json'
+          if (runtime.inbox.root !== runtime.root || runtime.inbox.binary !== runtime.binary) {
+            runtime.inbox = new InboxStore(runtime.root, runtime.binary)
+          }
+          runtime.retries = 0
+          await refresh($, runtime)
+        }
+      } catch {
+        // 環境変数を取得できない場合はパネルを無効にする。
+      }
+    }
+    return result
+  })
+
+  on('turn.start', (_, e, next) => {
+    if (e.agentId === undefined) runtime.poll?.abort()
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    if (!runtime.root || runtime.timer || e.agentId !== undefined) return next(e)
+    runtime.poll?.abort()
+    const poll = new AbortController()
+    runtime.poll = poll
+    const timeout = new AbortController()
+    let record: Awaited<ReturnType<typeof recordWorkerFinish>>
+    try {
+      record = await Promise.race([
+        recordWorkerFinish($, runtime, e.answer, e.reason === 'aborted', timeout.signal),
+        $.clock.sleep(1000, { signal: timeout.signal }).then(() => undefined),
+      ])
+    } catch {
+      // 完了の記録に失敗しても応答を返す。
+    } finally {
+      timeout.abort()
+    }
+    const result = await next(e)
+    if (record && !poll.signal.aborted) {
+      void pollSequence($, runtime.binary, record, poll.signal).catch(() => {})
+    }
+    return result
+  })
+
+  on('session.end', async ($, e, next) => {
+    if (!runtime.root || runtime.timer || e.reason !== 'clear') return next(e)
+    const recording = recordWorkerClear($, runtime).catch(() => {})
+    const result = await next(e)
+    await recording
+    return result
+  })
+
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const target = runtime.timer && clearTarget(e.command, runtime.agents)
+    let start: number | undefined
+    if (target) {
+      runtime.inbox.activeClears++
+      try {
+        start = await $.clock.now()
+        await sentClear($, runtime.inbox, target, start)
+      } catch {
+        // 記録に失敗してもコマンドを実行する。
+      }
+    }
+    try {
+      const result = await next(e)
+      if (runtime.path && e.command.includes(CHIEF)) {
+        await refresh($, runtime, result.deny || result.isError ? '' : e.command)
+      }
+      return result
+    } finally {
+      if (target) {
+        try {
+          if (start !== undefined) await sentClear($, runtime.inbox, target, start, await $.clock.now())
+        } catch {
+          // コマンドの実行結果を維持する。
+        } finally {
+          runtime.inbox.activeClears--
+        }
+      }
+    }
+  })
+
+  on('prompt.submit', async ($, e, next) => {
+    runtime.poll?.abort()
+    if (!runtime.timer) {
+      if (runtime.root && e.origin.kind === 'composer' && !e.command && !e.text.startsWith('/')) {
+        void recordWorkerReply($, runtime).catch(() => {})
+      }
+      return next(e)
+    }
+    await open($, runtime, true)
+    if (e.origin.kind === 'composer') {
+      const message = await acknowledge($, runtime.inbox, e.text).catch(() => undefined)
+      if (message) return next({ ...e, context: [...(e.context ?? []), message] })
+    }
+    return next(e)
+  })
+
+  on('ui.close', { id: PANE.id }, (_, e, next) => {
+    if (e.origin.kind === 'person') runtime.closed = true
+    return next(e)
+  })
+
+  on('ui.render', { component: 'ToolUse' }, ($, e, next) => {
+    const { tool, input, isRunning, isErrored, isInterrupted, isExpanded, output } = e.props
+    if (runtime.timer && ['Read', 'Write', 'Edit'].includes(tool) &&
+      isRecord(input) && input.file_path === runtime.path && output !== undefined &&
+      !isRunning && !isErrored && !isInterrupted && !isExpanded) {
+      const { Box } = $.ui.resolve(e)
+      return <Box />
+    }
+    return next(e)
+  })
+
+  on('ui.render', { component: 'ToolResult' }, ($, e, next) => {
+    const { tool, output, isErrored, isExpanded } = e.props
+    if (runtime.timer && (tool === 'Write' || tool === 'Edit') &&
+      isRecord(output) && output.filePath === runtime.path && !isErrored && !isExpanded) {
+      const { Box } = $.ui.resolve(e)
+      return <Box />
+    }
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE.id }, async ($, e) => {
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const { asks, done, working, reviews, idle, warning } = await read($, status)
+    const groups = [
+      { title: 'あなたの番', color: 'warning', rows: asks },
+      { title: '終わった', color: 'success', rows: done },
+      { title: '作業中', color: '#4a9eff', rows: working },
+      { title: 'レビュー待ち', color: 'inactive', rows: reviews },
+    ]
+    if (e.props.placement === 'inline') {
+      return (
+        <Box flexDirection="row">
+          {groups.map(({ title, color, rows }, i) =>
+            <Box flexShrink={0}>
+              <Text color={color} weight={color === 'success' ? undefined : 'bold'} wrap="truncate-end">
+                {i ? '  ' : ''}{title} {rows.length}
+              </Text>
+            </Box>
+          )}
+          {warning && <Box flexShrink={1}><Text color="warning" wrap="truncate-end">  {warning}</Text></Box>}
+        </Box>
+      )
+    }
+    const repoWidth = Math.min(13, Math.floor(e.props.bodyColumns / 3))
+    return (
+      <Box flexDirection="column" gap={1}>
+        {groups.map(({ title, color, rows }) =>
+          <Box flexDirection="column">
+            <Text color={color} weight={color === 'success' ? undefined : 'bold'} wrap="truncate-end">
+              {title} {rows.length}
+            </Text>
+            {rows.map(({ repo, text, inbox }) =>
+              <Box flexDirection="row" paddingLeft={2} gap={2}>
+                {inbox?.n !== undefined && <Box width={3} flexShrink={0}><Text>{inbox.n}</Text></Box>}
+                <Box width={repoWidth} flexShrink={0}>
+                  <Text wrap="truncate-end">{repo.replace(/\s+/g, ' ')}</Text>
+                </Box>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text wrap="truncate-end">{text.replace(/\s+/g, ' ')}</Text>
+                </Box>
+                {inbox && inbox.sequences.length > 1 &&
+                  <Box flexShrink={0}><Text>ほか{inbox.sequences.length - 1}件</Text></Box>}
+                {inbox && <Box flexShrink={0}>
+                  <Button key={inbox.key} plain label="済" onPress={async () => {
+                    if (runtime.timer) await dismiss($, runtime.inbox, inbox.pane, inbox.sequences)
+                  }} />
+                </Box>}
+              </Box>
+            )}
+          </Box>
+        )}
+        {idle.length > 0 && <Text color="subtle" wrap="truncate-end">用事なし  {idle.join(', ')}</Text>}
+        {warning && warning.split('\n').map(line =>
+          <Text color="warning" wrap="truncate-end">{line}</Text>
+        )}
+      </Box>
+    )
+  })
+}

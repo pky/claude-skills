@@ -1,4 +1,5 @@
 {
+  "modules": ["./status-panel.tsx"],
   "description": "Herdr の中で chief-of-staff と名乗る窓口が動いているとき、ほかの Claude が完了したか返事待ちになったら、そのペインの ID と、完了か返事待ちかを窓口に送る",
   "hooks": {
     "Stop": [

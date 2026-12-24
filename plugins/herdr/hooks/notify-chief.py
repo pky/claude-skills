@@ -29,10 +29,12 @@ def classify_stop(data):
 
     lines = [line.strip(" *_`") for line in (data.get("last_assistant_message") or "").splitlines()]
     lines = [line for line in lines if line]
-    declared = re.match(f"({DONE}|{WAITING})[:：]", lines[-1]) if lines else None
+    if lines and re.match("作業中[:：]", lines[-1]):
+        return None
+    declared = re.match("(終わった|完了|確認待ち|返事待ち)[:：]", lines[-1]) if lines else None
     if declared:
         # 開発サーバーなど、動かしたままのコマンドがあっても、ワーカーの宣言を優先する。
-        return declared.group(1)
+        return DONE if declared.group(1) in ("終わった", DONE) else WAITING
     if data.get("background_tasks"):
         return None
 
