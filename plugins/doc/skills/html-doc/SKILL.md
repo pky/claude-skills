@@ -50,7 +50,8 @@ description: ドキュメントや手順書を、外部の資源に頼らない1
 
 - 形は1枚の HTML にする。Claude のアーティファクトは使わない
 - 2 の消さない部品（目次、要約、更新日、印刷用のスタイル、拡大表示）と手順書の確認方法を残す
-- 写真、スクリーンショット、ロゴは保存先に `<名前>-<内容>.png` などで保存し、`<img src="<ファイル名>">` で置く。6 で data URI にする。埋め込むのは `<img>` の src だけなので、CSS の `url()` と SVG の `<image>` から手元のファイルを参照しない
+- 写真、スクリーンショット、ロゴは保存先に `<名前>-<内容>.png` などで保存し、`<img src="<ファイル名>">` で置く。使える形式は png、jpg、gif、webp、svg で、ほかの形式は変換してから置く。6 で data URI にする。埋め込むのは `<img>` の src だけなので、CSS の `url()` と SVG の `<image>` から手元のファイルを参照しない
+- html-report skill がない環境（share プラグインが入っていない）では画像を埋め込めないので、写真などの画像ファイルは使わず、図は `<figure>` の中に inline の SVG か HTML で書く。書き出した SVG は `<svg>` 要素をそのまま貼る
 - 素材を外から取るときは、社内の情報（案件名、社内の URL、未公開の内容）と個人情報を、検索語にも URL にも入れない。入れないと探せない素材は使わない
 - 図は `<figure>` に入れ、`<figcaption>`（「図1 〜」）を付ける。`<img>` には内容が分かる `alt`、inline の SVG には `role="img"` と `aria-label` を付ける。`<figure>` 直下の `<img>` と `<svg>` はクリックで拡大される
 - 図の中の文字にも 3 の決まりを当てる
@@ -63,7 +64,7 @@ description: ドキュメントや手順書を、外部の資源に頼らない1
 ## 6. 1ファイルにまとめる
 
 画像を data URI にして完成のファイルに埋め込む。埋め込みのスクリプトは html-report skill にある。`<report>` は html-report skill を呼んで得たそのディレクトリ、`<保存先>` は 1 で決めたフォルダ。どれも絶対パスで書く。
-`inline_images.py` は `<img>` の src を data URI に置き換える。html-report skill が見つからないとき（share プラグインが入っていない）は、図を inline の SVG か HTML だけで作り、ファイルを参照する `<img>` を下書きから消し、下書きをそのまま `<名前>.html` に写して、完了報告にそのことを書く。
+`inline_images.py` は `<img>` の src を data URI に置き換える。html-report skill が見つからないときは、`<img>` がファイルを参照していないことを確かめ、下書きをそのまま `<名前>.html` に写して、完了報告にそのことを書く。
 
 ```bash
 python3 <report>/scripts/inline_images.py <保存先>/<名前>.draft.html <保存先>/<名前>.html

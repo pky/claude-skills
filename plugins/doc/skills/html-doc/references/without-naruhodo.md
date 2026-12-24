@@ -15,4 +15,4 @@ naruhodo skill が入っていない環境だけで使う。
 - diagram-design ではシステムフォントを指定し、Google Fonts を読み込ませない。スタイルガイドの初回確認では「既定のまま」を選び、共有のスタイルガイドは書き換えない。そのうえで、出力の HTML の既定の色を次のとおり雛形の配色に置き換えるよう指定する: `#f5f5f5` → `#ffffff`、`#2d3142` → `#1f2328`、`#4f5d75` → `#59636e`、`#bfc0c0` → `#d1d9e0`、`#bf4520`（こげ茶の強調）と `#2e5aa8` → `#0969da`、`rgba(45,49,66,` → `rgba(31,35,40,`、`rgba(191,69,32,` → `rgba(9,105,218,`
 - 書き出した SVG に `bf4520` と `191,69,32` が残っていないことを grep で確かめる。残っていれば diagram.html を直して書き出し直す
 - 出力の HTML を `<名前>-fig1.diagram.html` として保存し、diagram-design の SVG の書き出し手順（システムフォントの指定を付ける）で `<名前>-fig1.svg` に書き出す。PNG には書き出さない。図を直すときは diagram.html を直して SVG を作り直す
-- 下書きの `<figure>` に `<img src="<名前>-fig1.svg">` と書く。srcset は使わない
+- 下書きの `<figure>` に `<img src="<名前>-fig1.svg">` と書く。srcset は使わない。html-report skill がない環境では、`<img>` の代わりに書き出した `<svg>` 要素を貼る
