@@ -530,6 +530,166 @@ test('同じ番号でも登録から10秒未満の項目は見たと送っても
   expect(h.inbox()?.items).toContainEqual(initial.items[2])
 })
 
+async function donePanel($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], at = now - 10000, extra?: ReturnType<typeof item>) {
+  const initial = saved()
+  initial.items[0]!.at = at
+  initial.items[1]!.text = '図を更新'
+  if (extra) {
+    initial.items.push(extra)
+    initial.next++
+    initial.seen[extra.pane] = extra.seq
+  }
+  const h = setup($, on, initial)
+  await h.start()
+  const ui = await h.mount()
+  const buttons = await ui.findAll({ type: 'Button', text: '済' })
+  const firstKey = buttons[0]?.key
+  const secondKey = buttons[1]?.key
+  if (!firstKey || !secondKey) throw new Error('2行分の済ボタンがない')
+  const draw = async () => {
+    await ui.redraw()
+    return (await ui.findAll({ type: 'Text' })).map(row => row.text).join('').replace(/\s+/g, '')
+  }
+  return { h, ui, initial, firstKey, secondKey, draw }
+}
+
+test('済を押すと保存中に対象の行だけが消え、保存後も戻らない', async ($, on) => {
+  const { h, ui, initial, firstKey, draw } = await donePanel($, on)
+  try {
+    h.delays.set(inboxPath, 1000)
+    const pending = ui.press({ key: firstKey })
+    await h.clock.settle()
+    expect(h.writes).toContain(inboxPath)
+    const saving = await draw()
+    const before = h.inbox()
+    await h.clock.advance(1000)
+    await pending
+    expect(before).toEqual(initial)
+    expect(h.inbox()).toEqual({ ...initial, items: [initial.items[1]] })
+    const savedPanel = await draw()
+    for (const panel of [saving, savedPanel]) {
+      expect(panel).toContain('あなたの番12app図を更新')
+      expect(panel).not.toContain('図を作成')
+    }
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('済の保存に失敗した行と警告は次の更新でも残り、再試行に成功すると消える', async ($, on) => {
+  const { h, ui, initial, firstKey, draw } = await donePanel($, on)
+  const warning = '済を保存できませんでした。もう一度押してください'
+  try {
+    h.failures.add(inboxPath)
+    await ui.press({ key: firstKey })
+    expect(h.writes).toContain(inboxPath)
+    const failed = await draw()
+    expect(h.inbox()).toEqual(initial)
+    h.failures.delete(inboxPath)
+    await h.clock.advance(5000)
+    const refreshed = await draw()
+    expect(h.inbox()).toEqual(initial)
+    for (const panel of [failed, refreshed]) {
+      expect(panel).toContain('あなたの番21app図を作成2app図を更新')
+      expect(panel).toContain(warning)
+    }
+    await ui.press({ key: firstKey })
+    expect(h.inbox()).toEqual({ ...initial, items: [initial.items[1]] })
+    const retried = await draw()
+    expect(retried).toContain('あなたの番12app図を更新')
+    expect(retried).not.toContain('図を作成')
+    expect(retried).not.toContain(warning)
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('済を押す前に始まった更新の途中でも完了後でも消した行は戻らない', async ($, on) => {
+  const { h, ui, initial, firstKey, draw } = await donePanel($, on)
+  try {
+    const third = 'wC:p3'
+    h.agents.push(worker(third, 30))
+    h.screens.set(third, '⏺ 図を追加')
+    h.delays.set(third, 1000)
+    await h.clock.advance(5000)
+    expect(h.reads).toContain(third)
+    await ui.press({ key: firstKey })
+    const pressed = await draw()
+    await h.clock.advance(999)
+    const updating = await draw()
+    expect(h.inbox()).toEqual({ ...initial, items: [initial.items[1]] })
+    await h.clock.advance(1)
+    const updated = await draw()
+    expect(h.inbox()?.items).toEqual([
+      initial.items[1], { ...item(3, third, 30), text: '図を追加', at: h.clock.now() },
+    ])
+    expect(updated).toContain('図を追加')
+    for (const panel of [pressed, updating, updated]) {
+      expect(panel).toContain('図を更新')
+      expect(panel).not.toContain('図を作成')
+    }
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('1行目の済を保存中に2行目も押すと両方すぐ消え、保存後も残らない', async ($, on) => {
+  const third = { ...item(3, 'wC:p3', 30), text: '図を追加' }
+  const { h, ui, initial, firstKey, secondKey, draw } = await donePanel($, on, now - 10000, third)
+  try {
+    h.delays.set(inboxPath, 1000)
+    const firstSave = ui.press({ key: firstKey })
+    await h.clock.settle()
+    expect(h.writes).toContain(inboxPath)
+    expect(h.inbox()).toEqual(initial)
+    const firstPanel = await draw()
+    const secondSave = ui.press({ key: secondKey })
+    await h.clock.settle()
+    const secondPanel = await draw()
+    const before = h.inbox()
+    await h.clock.advance(2000)
+    await Promise.all([firstSave, secondSave])
+    expect(before).toEqual(initial)
+    expect(h.inbox()).toEqual({ ...initial, items: [third] })
+    expect(firstPanel).toContain('図を更新')
+    for (const panel of [firstPanel, secondPanel]) {
+      expect(panel).toContain('図を追加')
+      expect(panel).not.toContain('図を作成')
+    }
+    expect(secondPanel).not.toContain('図を更新')
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('済のラベルは2秒未満なら薄く押しても消えず、2秒で通常表示になり押すと消える', async ($, on) => {
+  const { h, ui, initial, firstKey, draw } = await donePanel($, on, now)
+  try {
+    await h.clock.advance(1999)
+    await ui.redraw()
+    const early = await ui.findAll({ type: 'Button', text: '済' })
+    const dim = await ui.findAll({ type: 'Text', text: '済' })
+    await ui.press({ key: firstKey })
+    expect(h.inbox()).toEqual(initial)
+    expect(await draw()).toContain('あなたの番21app図を作成2app図を更新')
+    await h.clock.advance(1)
+    await ui.redraw()
+    const ready = await ui.findAll({ type: 'Button', text: '済' })
+    const normal = await ui.findAll({ type: 'Text', text: '済' })
+    await ui.press({ key: firstKey })
+    expect(h.inbox()).toEqual({ ...initial, items: [initial.items[1]] })
+    expect(early).toHaveLength(2)
+    expect(ready).toHaveLength(2)
+    expect(normal.some(label => label.props.dimColor === true)).toBe(false)
+    expect(dim.some(label => label.props.dimColor === true)).toBe(true)
+    const panel = await draw()
+    expect(panel).toContain('あなたの番12app図を更新')
+    expect(panel).not.toContain('図を作成')
+  } finally {
+    await ui.unmount()
+  }
+})
+
 test('済は描画時の項目だけを消し、同じペインの新しい完了を残す', async ($, on) => {
   const initial = saved()
   initial.items = [item(1, first, 10)]
