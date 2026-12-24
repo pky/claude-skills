@@ -31,6 +31,7 @@ type Item = {
 type Inbox = {
   next: number
   seen: Record<string, number>
+  compacted?: Record<string, number>
   items: Item[]
   clears?: Record<string, number>
   clearEnds?: Record<string, number>
@@ -47,6 +48,7 @@ type Answer = {
   question?: boolean
   empty?: boolean
   commandOnly?: boolean
+  compacted?: boolean
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -60,6 +62,7 @@ function numbers(value: unknown) {
 function validInbox(value: unknown): value is Inbox {
   if (!isRecord(value) || typeof value.next !== 'number' || !Number.isInteger(value.next) ||
       value.next < 1 || value.next > 999 || !numbers(value.seen) ||
+      (value.compacted !== undefined && !numbers(value.compacted)) ||
       (value.clearEnds !== undefined && !numbers(value.clearEnds)) ||
       (value.clears !== undefined && !numbers(value.clears)) || !Array.isArray(value.items)) return false
   const rows = new Map<string, number | undefined>()
@@ -121,6 +124,17 @@ function joinLines(lines: string[]) {
   }, '')
 }
 
+function stripIdleCompaction(lines: string[]) {
+  let last = lines.findLastIndex(line => line.trim() && !/^ {30}/.test(line))
+  while (last >= 0 && /^\s+[^⏺❯\s]/.test(lines[last]!)) last--
+  if (last < 0 || !/^(?![⏺❯])[\p{S}\p{P}]\s+Compacted while idle\b/u.test(lines[last]!)) return false
+  lines.length = last
+  const boundary = lines.findLastIndex(line => /^\s*[⏺❯✻※]/.test(line))
+  const restored = lines.findIndex((line, index) => index > boundary && /^\s*⎿/.test(line))
+  if (restored >= 0) lines.length = restored
+  return true
+}
+
 function parseAnswer(screen: string, fromScreen = true): Answer {
   const lines = screen.split(/\r?\n/)
   if (fromScreen) {
@@ -128,6 +142,13 @@ function parseAnswer(screen: string, fromScreen = true): Answer {
     const lower = lines.findLastIndex(line => rule.test(line))
     const upper = lines.slice(0, lower).findLastIndex(line => rule.test(line))
     if (upper >= 0 && /^\s*❯/.test(lines[upper + 1]!)) lines.length = upper
+    if (stripIdleCompaction(lines)) return { ...parseLines(lines, true), compacted: true }
+  }
+  return parseLines(lines, fromScreen)
+}
+
+function parseLines(lines: string[], fromScreen: boolean): Answer {
+  if (fromScreen) {
     const prompt = lines.findLastIndex(line => /^❯/.test(line))
     const commandOnly = prompt >= 0 && /^❯\s*\//.test(lines[prompt]!) &&
       !lines.slice(prompt + 1).some(line => /^\s*⏺/.test(line))
@@ -553,7 +574,7 @@ function isPaused(answer: Answer, agent: Agent, codexTabs: Set<string>) {
 
 function waiting(store: InboxStore, pane: string, seq: number, answer: Answer, now: number, path?: string) {
   const previous = store.stopped.get(pane)
-  const since = previous?.seq === seq ? previous.since : now
+  const since = previous && (previous.seq === seq || (path && previous.path === path)) ? previous.since : now
   store.stopped.set(pane, { seq, since, answer, path })
   if (now - since >= 3600000) return false
   store.paused.add(pane)
@@ -674,9 +695,10 @@ export async function refresh(
       const worker = byPane.get(pane)
       const last = latest.get(pane) === file
       const previous = store.stopped.get(pane)
-      const commandWait = screens.get(pane)?.commandOnly && previous?.path === file.path
+      const screen = screens.get(pane)
+      const commandWait = screen?.commandOnly && previous?.path === file.path
       const current = last && worker && stopped(worker) && worker.completion_seq !== inbox.seen[pane] &&
-        (file.seq === worker.completion_seq || commandWait)
+        (file.seq === worker.completion_seq || screen?.compacted || commandWait)
       if (excluded.has(pane) || at <= (cleared.get(pane) ?? -Infinity)) {
         consumed.push(file)
         continue
@@ -700,7 +722,7 @@ export async function refresh(
         continue
       }
       if (current && isPaused(answer, worker, codexTabs)) {
-        if (waiting(store, pane, file.seq!, answer, now, file.path)) continue
+        if (waiting(store, pane, file.seq ?? worker.completion_seq!, answer, now, file.path)) continue
         answer.paused = true
       }
       const seq = current ? worker.completion_seq! : historicalSeq(inbox, at)
@@ -714,17 +736,24 @@ export async function refresh(
     for (const agent of workers) {
       const { pane_id: pane, completion_seq: seq } = agent
       let answer = screens.get(pane)
-      if (!answer || seq == null || inbox.seen[pane] === seq) continue
+      if (!answer || seq == null) continue
+      if (answer.compacted) {
+        inbox.compacted ??= {}
+        inbox.compacted[pane] = seq
+      }
+      if (inbox.seen[pane] === seq) continue
       const previous = store.stopped.get(pane)
-      if (answer.commandOnly && store.paused.has(pane)) continue
-      const commandWait = answer.commandOnly && previous && !previous.path
-      if (commandWait) answer = previous.answer
-      if (answer.empty || answer.commandOnly) {
+      const carried = answer.commandOnly || answer.compacted
+      if (carried && store.paused.has(pane)) continue
+      const continued = carried && previous && !previous.path
+      if (continued) {
+        answer = previous.answer
+      } else if (answer.empty || answer.commandOnly || (answer.compacted && inbox.seen[pane] !== undefined)) {
         inbox.seen[pane] = seq
         continue
       }
       const paused = isPaused(answer, agent, codexTabs)
-      if (paused && waiting(store, pane, commandWait ? previous.seq : seq, answer, now)) continue
+      if (paused && waiting(store, pane, continued ? previous.seq : seq, answer, now)) continue
       addItem(inbox, entries, agent, seq, { ...answer, paused }, now)
     }
     inbox.items.forEach(updateTab)
