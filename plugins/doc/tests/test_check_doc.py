@@ -120,26 +120,20 @@ class CheckDocTests(unittest.TestCase):
         )
         self.assert_pass(self.check_html(html))
 
-    def test_img_data_png_fails_and_data_gif_passes(self):
+    def test_img_data_png_and_data_gif_pass(self):
         gif = HTML.replace("</body>", '<img src="data:image/gif;base64,AA=="></body>')
         self.assert_pass(self.check_html(gif))
 
         png = HTML.replace("</body>", '<img src="data:image/png;base64,AA=="></body>')
-        [line] = self.failure_lines(png, 1)
-        self.assertIn("<svg>", line)
-        self.assertIn("data:image/png", line)
+        self.assert_pass(self.check_html(png))
 
-    def test_external_png_img_reports_two_failures(self):
+    def test_external_png_img_reports_only_external_reference(self):
         for value in ("a.png", "assets/chart.PnG"):
             with self.subTest(value=value):
                 html = HTML.replace("</body>", f'<img src="{value}"></body>')
-                lines = self.failure_lines(html, 2)
-                for line in lines:
-                    self.assertIn(value, line)
-                self.assertEqual(sum("<svg>" in line for line in lines), 1, lines)
-                self.assertEqual(
-                    sum("外部参照" in line and "<svg>" not in line for line in lines), 1, lines,
-                )
+                [line] = self.failure_lines(html, 1)
+                self.assertIn(value, line)
+                self.assertIn("外部参照", line)
 
     def test_svg_image_references_allow_data_and_fragments_and_reject_external_values(self):
         svg = (
@@ -294,11 +288,8 @@ class CheckDocTests(unittest.TestCase):
         html = HTML.replace(
             "</body>", f'<img src="{url}" alt="図"><p>結果です。</p></body>',
         )
-        lines = self.failure_lines(html, 3)
-        self.assertEqual(
-            sum(url in line and "外部参照" in line and "<svg>" not in line for line in lines), 1, lines,
-        )
-        self.assertEqual(sum(url in line and "<svg>" in line for line in lines), 1, lines)
+        lines = self.failure_lines(html, 2)
+        self.assertEqual(sum(url in line and "外部参照" in line for line in lines), 1, lines)
         self.assertEqual(sum("です" in line for line in lines), 1, lines)
 
     def test_missing_file_exits_with_code_two_and_reason(self):

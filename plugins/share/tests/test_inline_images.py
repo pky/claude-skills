@@ -8,7 +8,6 @@ import struct
 import subprocess
 import tempfile
 import unittest
-from xml.etree import ElementTree
 import zlib
 
 
@@ -77,24 +76,19 @@ class InlineImagesTests(unittest.TestCase):
             tags.append(f'<img src="{src}">\n')
         png = png_bytes()
         self.image("images/chart.PnG", png)
+        expected.append(("image/png", png))
         tags.append('<img src="images/chart.PnG">\n')
         self.source.write_text("".join(tags), encoding="utf-8")
 
         html = self.assert_inlined(len(tags))
         uris = re.findall(rb'<img src="data:([^;]+);base64,([^"]+)">', html)
-        self.assertIn(
-            b'<svg xmlns="http://www.w3.org/2000/svg" role="img" viewBox="0 0 3 2">'
-            b'<image href="data:image/png;base64,' + base64.b64encode(png)
-            + b'" width="3" height="2"/></svg>\n',
-            html,
-        )
         self.assertEqual(len(uris), len(expected), html)
         for (mime, payload), (expected_mime, contents) in zip(uris, expected):
             with self.subTest(mime=expected_mime, contents=contents):
                 self.assertEqual(mime.decode("ascii"), expected_mime)
                 self.assertEqual(base64.b64decode(payload, validate=True), contents)
 
-    def test_replaces_png_tags_and_preserves_original_input(self):
+    def test_replaces_only_png_src_and_preserves_original_input(self):
         contents = png_bytes()
         self.image("local.png", contents)
         gif = b"GIF89a\x01\x00\xff"
@@ -114,24 +108,18 @@ class InlineImagesTests(unittest.TestCase):
         ).encode("utf-8")
         self.source.write_bytes(html)
         self.output.write_bytes(self.original_output)
-        image = (
-            b'<image href="data:image/png;base64,' + base64.b64encode(contents)
-            + b'" width="3" height="2"/></svg>'
-        )
+        uri = b"data:image/png;base64," + base64.b64encode(contents)
         expected = html.replace(
-            self_closing_png.encode("utf-8"),
-            ('<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="図 local.png" '
-             'viewBox="0 0 3 2"><title>図 local.png</title>').encode("utf-8") + image,
+            b"src = 'local.png'", b"src = '" + uri + b"'",
         ).replace(
-            multiline_png.encode("utf-8"),
-            b'<svg xmlns="http://www.w3.org/2000/svg" role="img" viewBox="0 0 3 2">' + image,
+            b'<img\n  src="local.png"', b'<img\n  src="' + uri + b'"',
         ).replace(
             b"src = 'local.gif'", b"src = 'data:image/gif;base64," + base64.b64encode(gif) + b"'",
         )
         self.assertEqual(self.assert_inlined(3), expected)
         self.assertEqual(self.source.read_bytes(), html)
 
-    def test_png_svg_preserves_display_attributes_and_escapes_alt(self):
+    def test_png_preserves_display_attributes_and_alt(self):
         png = png_bytes(width=7, height=4)
         path = self.image("absolute chart.png", png)
         self.source.write_text(
@@ -140,23 +128,9 @@ class InlineImagesTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        html = self.assert_inlined(1).decode("utf-8")
-        self.assertRegex(
-            html,
-            r'\A<svg xmlns="http://www\.w3\.org/2000/svg" role="img" aria-label="[^"]*" '
-            r'viewBox="0 0 7 4" id="chart" class="plot wide" width="140" height="80">',
-        )
-        svg = ElementTree.fromstring(html)
-        alt = '図 "A" < B & C'
-        self.assertEqual(svg.get("aria-label"), alt)
-        title, image = svg
-        self.assertEqual(title.tag, "{http://www.w3.org/2000/svg}title")
-        self.assertEqual(title.text, alt)
-        self.assertEqual(image.tag, "{http://www.w3.org/2000/svg}image")
-        self.assertEqual((image.get("width"), image.get("height")), ("7", "4"))
-        prefix, payload = image.attrib["href"].split(",", 1)
-        self.assertEqual(prefix, "data:image/png;base64")
-        self.assertEqual(base64.b64decode(payload, validate=True), png)
+        uri = b"data:image/png;base64," + base64.b64encode(png)
+        expected = self.source.read_bytes().replace(str(path).encode("utf-8"), uri)
+        self.assertEqual(self.assert_inlined(1), expected)
 
     def test_leaves_external_data_and_fragment_sources_untouched(self):
         html = b"""<img src="data:image/png;base64,AA==">
@@ -196,13 +170,13 @@ class InlineImagesTests(unittest.TestCase):
         self.image("chart.bmp", b"unsupported image")
         self.assert_image_failure('<img src="good.png"><img src="chart.bmp">')
 
-    def test_invalid_png_reports_path_without_creating_or_changing_output(self):
-        png = png_bytes()
-        self.image("good.png", png)
-        self.image("images/invalid.png", b"BAD PNG!" + png[8:])
-        self.assert_image_failure(
-            '<img src="good.png"><img src="images/invalid.png">',
-            reason_value="images/invalid.png",
+    def test_png_inlines_original_bytes_without_reading_header(self):
+        contents = b"BAD PNG!"
+        self.image("images/invalid.png", contents)
+        self.source.write_text('<img src="images/invalid.png">', encoding="utf-8")
+        self.assertEqual(
+            self.assert_inlined(1),
+            b'<img src="data:image/png;base64,' + base64.b64encode(contents) + b'">',
         )
 
     def test_rejects_input_as_output_without_changing_it(self):

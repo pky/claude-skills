@@ -67,8 +67,8 @@
   pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px; overflow-x: auto; line-height: 1.5; }
   pre code { background: none; padding: 0; }
   figure { margin: 20px 0; }
-  figure img { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; cursor: zoom-in; }
-  figure svg { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; cursor: zoom-in; }
+  figure > img { max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; cursor: zoom-in; }
+  figure > svg { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; cursor: zoom-in; }
   figcaption { color: var(--muted); font-size: 0.85rem; margin-top: 6px; }
   #zoom { width: 96vw; height: 96vh; max-width: none; max-height: none; padding: 16px; border: 0; border-radius: 8px; background: #fff; cursor: zoom-out; }
   #zoom:focus-visible { outline: none; }
@@ -95,6 +95,8 @@
   @media print {
     :root { --bg: #ffffff; --fg: #000000; --muted: #444444; --line: #bbbbbb; --soft: #f3f3f3; --accent: #000000; --note: #f3f3f3; --warn: #f3f3f3; }
     body { font-size: 11pt; }
+    details::details-content { content-visibility: visible; block-size: auto; overflow: visible; }
+    figure { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     .page { display: block; max-width: none; padding: 0; }
     nav#toc { position: static; max-height: none; overflow: visible; page-break-after: always; }
     nav#toc a { border: 0; color: #000; }
@@ -141,9 +143,9 @@
       <h2 id="overview">全体像</h2>
       <p>何のための文書か、対象の読み手、前提の環境。</p>
       <figure>
-        <!-- src に diagram-design で書き出した SVG の相対パスを書き、inline_images.py で埋め込む -->
+        <!-- 画像は src に相対パスを書き、inline_images.py で埋め込む -->
         <img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt="構成図" width="640" height="360">
-        <figcaption>図1 構成図（diagram-design で作成）</figcaption>
+        <figcaption>図1 構成図</figcaption>
       </figure>
       <table>
         <thead>
@@ -185,8 +187,7 @@
 <script>
   const zoom = document.getElementById('zoom');
 
-  for (const image of document.querySelectorAll('figure img, figure svg')) {
-    if (image.parentElement.closest('svg')) continue;
+  for (const image of document.querySelectorAll('figure > img, figure > svg')) {
     const open = () => {
       const copy = image.cloneNode(true);
       copy.removeAttribute('tabindex');

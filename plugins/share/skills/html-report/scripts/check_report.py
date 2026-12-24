@@ -15,7 +15,7 @@ RESOURCE_ATTRIBUTES = {
     "img": ("src", "srcset"),
     "source": ("src", "srcset"),
     "iframe": ("src", "srcset"),
-    "video": ("src", "srcset"),
+    "video": ("src", "srcset", "poster"),
     "audio": ("src", "srcset"),
     "embed": ("src", "srcset"),
     "object": ("data",),
@@ -118,7 +118,10 @@ class ReportCheck(HTMLParser):
         line, _ = self.getpos()
         classes = (attributes.get("class") or "").split()
 
-        for name in RESOURCE_ATTRIBUTES.get(tag, ()):
+        resources = RESOURCE_ATTRIBUTES.get(tag, ())
+        if tag == "image" and any(element[0] == "svg" for element in self.elements):
+            resources = ("href", "xlink:href")
+        for name in resources:
             if name in attributes:
                 value = attributes[name] or ""
                 urls = srcset_urls(value) if name == "srcset" else (value,)
