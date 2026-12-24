@@ -91,6 +91,10 @@ export function repoName(agent: Agent, entries: Entries) {
   return entries[agent.pane_id]?.repo || folder?.split('.feature-')[0] || ''
 }
 
+export function itemName(item: Item) {
+  return item.tab?.label ?? item.repo
+}
+
 export function itemText(item: Item, entries: Entries) {
   const entry = entries[item.pane]
   const ask = entry?.seq === item.seq && entry.ask?.trim()
@@ -108,6 +112,13 @@ function stripBold(paragraph: string[]) {
   return paragraph.join('\n').split(/(^```.*$)/m)
     .map(part => part.startsWith('```') ? part : part.replace(/\*\*(?![*/\s])(.+?)\*\*/gs, '$1'))
     .join('').split('\n')
+}
+
+function joinLines(lines: string[]) {
+  return lines.reduce((text, line) => {
+    const space = /[!-~]$/.test(text) && /^[!-~]/.test(line) ? ' ' : ''
+    return text + space + line
+  }, '')
 }
 
 function parseAnswer(screen: string, fromScreen = true): Answer {
@@ -166,12 +177,12 @@ function parseAnswer(screen: string, fromScreen = true): Answer {
       text: text || paragraph[0] || '',
     }
   }
-  const text = paragraph.join('').replace(/[。）」』】〉》〕］)\]]+$/, '')
+  const text = joinLines(paragraph).replace(/[。）」』】〉》〕］)\]]+$/, '')
   const question = /[?？]/.test(text)
   const start = fromScreen ? 0 : paragraph.findIndex(line => !line.startsWith('```'))
   const end = raw.findIndex((line, i) => i > start &&
     (/^\s*(?:[-*]|\d+\.)\s/.test(line) || paragraph[i]!.startsWith('```')))
-  const summary = start < 0 ? '' : paragraph.slice(start, end < 0 ? undefined : end).join('')
+  const summary = start < 0 ? '' : joinLines(paragraph.slice(start, end < 0 ? undefined : end))
   return {
     declared: false, reply: false, text: summary, question,
     paused: !question &&
@@ -289,6 +300,10 @@ function applyClears(inbox: Inbox, files: FileRecord[], now: number) {
 
 const noChange = 'パネルからは何も消していない。消すときは「1 見た」のように番号で送ると利用者に伝える'
 
+function normalizeName(name: string) {
+  return name.normalize('NFKC').toLowerCase()
+}
+
 function acknowledged(items: Item[], text: string, now: number) {
   const match = text.match(/^(.*?)(?:の?[はをも]|の)?\s*(?:もう)?(?:見た|見ました|確認した|確認しました)よ?$/)
   if (!match) return []
@@ -303,7 +318,11 @@ function acknowledged(items: Item[], text: string, now: number) {
     if (!requested.every(n => numbers.has(n))) return []
     selected = items.filter(item => item.n !== undefined && requested.includes(item.n))
   } else if (target) {
-    selected = items.filter(item => item.repo.normalize('NFKC').toLowerCase() === target.toLowerCase())
+    const name = normalizeName(target)
+    if (items.some(item => item.tab && normalizeName(item.tab.label) === name && normalizeName(item.repo) !== name)) {
+      return []
+    }
+    selected = items.filter(item => normalizeName(item.repo) === name)
   } else return []
   return selected.filter(item => now - item.at >= 10000)
 }
@@ -318,12 +337,14 @@ export class InboxStore {
   queue = Promise.resolve()
   pending: Item[] = []
   dismissing: Item[] = []
+  lastDismissAt = -Infinity
   failedDismissals: Item[] = []
   pendingClears = new Map<string, ClearWindow>()
   activeClears = 0
   backupPending = false
   stopped = new Map<string, { seq: number; since: number; answer: Answer; path?: string }>()
   unsaved: Item[] = []
+  unsavedAdditions: Item[] = []
   processedMarkers = new Map<string, number>()
   answers = new Map<string, { seq: number; answer: Answer }>()
   items: Item[] = []
@@ -464,7 +485,7 @@ export async function acknowledge($: EngineInterface, store: InboxStore, text: s
   })
   if (!removed?.length) return noChange
   if (!saved) return '保存に失敗した。次の更新でやり直す'
-  const labels = new Set(removed.map(item => (item.n === undefined ? '' : item.n + '番 ') + item.repo))
+  const labels = new Set(removed.map(item => (item.n === undefined ? '' : item.n + '番 ') + itemName(item)))
   return 'パネルから' + [...labels].join('、') + 'を消した。'
 }
 
@@ -473,13 +494,16 @@ export async function dismiss(
 ) {
   const now = await $.clock.now().catch(() => undefined)
   if (now === undefined) return
-  const pressed = store.items.filter(item =>
-    item.pane === pane && sequences.includes(item.seq) && !store.isDismissing(item)
-  )
-  const selected = pressed.filter(item => now - item.at >= DISMISS_DELAY)
-  if (selected.length < pressed.length) {
+  const pressed = store.items.filter(item => item.pane === pane && sequences.includes(item.seq))
+  const ready = pressed.filter(item => now - item.at >= DISMISS_DELAY)
+  if (ready.length < pressed.length) {
     $.ui.toast('出たばかりの項目です。2秒たってから押してください')
   }
+  if (!ready.length) return
+  const elapsed = now - store.lastDismissAt
+  store.lastDismissAt = now
+  if (elapsed < 400) return
+  const selected = ready.filter(item => !store.isDismissing(item))
   if (!selected.length) return
   store.failedDismissals = store.failedDismissals.filter(item => !contains(selected, item))
   store.dismissing.push(...selected)
@@ -488,7 +512,10 @@ export async function dismiss(
     inbox.items = inbox.items.filter(item => !contains(selected, item))
   })
   store.dismissing = store.dismissing.filter(item => !contains(selected, item))
-  if (saved === false) store.failedDismissals.push(...selected)
+  for (const item of store.unsavedAdditions) {
+    if (!contains(store.items, item)) store.items.push(item)
+  }
+  store.failedDismissals.push(...selected.filter(item => saved === false || contains(store.unsavedAdditions, item)))
   await redraw()
 }
 
@@ -739,9 +766,12 @@ export async function refresh(
   if (finishes.invalid) store.warning = [store.warning, 'finished を読めません'].filter(Boolean).join('\n')
   if (saved !== true) {
     // 保存に失敗しても未確認の行は残し、新しい完了も表示する。
-    const fresh = additions.filter(item => !store.items.some(old => old.pane === item.pane && old.seq === item.seq))
-    store.items = [...store.items, ...fresh]
+    store.unsavedAdditions = additions.filter(item =>
+      !store.items.some(old => old.pane === item.pane && old.seq === item.seq)
+    )
+    store.items = [...store.items, ...store.unsavedAdditions]
     return
   }
+  store.unsavedAdditions = []
   await cleanup($, store, consumed)
 }

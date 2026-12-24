@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 import {
-  acknowledge, attachSequence, dismiss, DISMISS_DELAY, InboxStore, isRecord, itemText, recordClear, recordFinish, recordReply,
+  acknowledge, attachSequence, dismiss, DISMISS_DELAY, InboxStore, isRecord, itemName, itemText, recordClear, recordFinish, recordReply,
   refresh as refreshInbox, repoName, rowKey, sentClear,
 } from './inbox'
 import type { Agent, Entries } from './inbox'
@@ -104,7 +104,7 @@ function classify({ agents, current, entries, tabs, warning }: PanelData, inbox:
 
   for (const item of inbox.unsaved) {
     const section = item.done ? done : asks
-    section.push({ repo: item.repo, name: item.tab?.label ?? item.repo, text: itemText(item, entries) })
+    section.push({ repo: item.repo, name: itemName(item), text: itemText(item, entries) })
   }
   const rows = new Map<string, { row: StatusRow; done?: boolean; readyAt: number }>()
   for (const item of inbox.items) {
@@ -115,7 +115,7 @@ function classify({ agents, current, entries, tabs, warning }: PanelData, inbox:
     sequences.push(item.seq)
     const readyAt = Math.max(previous?.readyAt ?? 0, item.at + DISMISS_DELAY)
     const row = {
-      repo: item.repo, name: item.tab?.label ?? item.repo, text: itemText(item, entries),
+      repo: item.repo, name: itemName(item), text: itemText(item, entries),
       inbox: { key, n: item.n, pane: item.pane, sequences, dim: readyAt > now },
     }
     rows.set(key, { row, done: item.done, readyAt })
