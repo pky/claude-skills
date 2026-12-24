@@ -279,6 +279,18 @@ test('宣言なしの完了を入力欄の作業中という返答案で取り�
   expect(await h.draw()).toContain('あなたの番11app図を3枚作成')
 })
 
+test('宣言なしの応答は英語の折り返しに空白を補い、日本語はそのままつなぐ', async ($, on) => {
+  const h = setup($, on)
+  h.agents[1] = worker(second, 20)
+  h.screens.set(first, '⏺ Fixed the bug and\n  updated the tests')
+  h.screens.set(second, '⏺ 不具合を修正して\n  テストを更新しました')
+  await h.start()
+  expect(h.inbox()?.items.map(item => item.text)).toEqual([
+    'Fixed the bug and updated the tests',
+    '不具合を修正してテストを更新しました',
+  ])
+})
+
 test('右寄せの残量表示と処理時間を飛ばして最後の応答の1行目を残す', async ($, on) => {
   const h = setup($, on)
   const firstLine = '/Users/me/works/app を最新の main（abc1234）に切り替えました。#38 と #39 はどちらも入っています。'
@@ -507,6 +519,26 @@ test('1 見たで1だけを消し、再起動しても同じ停止を戻さな�
   expect(h.inbox()?.seen).toEqual(saved().seen)
 })
 
+test('タブ名と別のリポジトリ名が重なるときは番号でだけ消し、返事にタブ名を出す', async ($, on) => {
+  const initial = {
+    ...saved(),
+    items: [
+      { ...item(1, first, 10), repo: 'repo-a', tab: { id: 't1', label: 'repo-b' } },
+      { ...item(2, second, 20), repo: 'repo-b', tab: { id: 't2', label: 'タブ2' } },
+    ],
+  }
+  const h = setup($, on, initial)
+  await h.start()
+  expect(await h.draw()).toContain('あなたの番21repo-b図を作成2タブ2図を作成')
+  const byName = await h.submit('repo-b 見た')
+  const afterName = h.inbox()?.items
+  const byNumber = await h.submit('1 見た')
+  expect(afterName).toEqual(initial.items)
+  expect(byName.join('')).toContain('パネルからは何も消していない')
+  expect(h.inbox()?.items).toEqual([initial.items[1]])
+  expect(byNumber.join('')).toContain('1番 repo-b')
+})
+
 test('存在しない番号や修正依頼では消さず、見たいと未確認の文には説明を付けない', async ($, on) => {
   const h = setup($, on, saved())
   await h.start()
@@ -609,6 +641,48 @@ test('済の保存に失敗した行と警告は次の更新でも残り、再�
   }
 })
 
+test('未保存の完了に済を押すと2行と警告が残り、次の更新で2件を保存して警告を消す', async ($, on) => {
+  const h = setup($, on)
+  h.agents[1] = worker(second, 20)
+  h.screens.set(first, '⏺ 図を作成')
+  h.screens.set(second, '⏺ 図を更新')
+  h.failures.add(inboxPath)
+  await h.start()
+  const rows = 'あなたの番21app図を作成2app図を更新'
+  const warning = '済を保存できませんでした。もう一度押してください'
+  expect(await h.draw()).toContain(rows)
+  expect(h.inbox()).toBeUndefined()
+  h.failures.delete(inboxPath)
+  await h.clock.advance(2000)
+  const ui = await h.mount()
+  try {
+    const buttons = await ui.findAll({ type: 'Button', text: '済' })
+    expect(buttons).toHaveLength(2)
+    const firstKey = buttons[0]?.key
+    if (!firstKey) throw new Error('1行目の済ボタンがない')
+    await ui.press({ key: firstKey })
+    const draw = async () => {
+      await ui.redraw()
+      return (await ui.findAll({ type: 'Text' })).map(row => row.text).join('').replace(/\s+/g, '')
+    }
+    const afterPress = await draw()
+    const beforeRefresh = h.inbox()
+    await h.clock.advance(3000)
+    const refreshed = await draw()
+    expect(beforeRefresh).toBeUndefined()
+    expect(h.inbox()?.items).toMatchObject([
+      { n: 1, pane: first, seq: 10, text: '図を作成' },
+      { n: 2, pane: second, seq: 20, text: '図を更新' },
+    ])
+    expect(refreshed).toContain(rows)
+    expect(refreshed).not.toContain(warning)
+    expect(afterPress).toContain(rows)
+    expect(afterPress).toContain(warning)
+  } finally {
+    await ui.unmount()
+  }
+})
+
 test('済を押す前に始まった更新の途中でも完了後でも消した行は戻らない', async ($, on) => {
   const { h, ui, initial, firstKey, draw } = await donePanel($, on)
   try {
@@ -648,6 +722,7 @@ test('1行目の済を保存中に2行目も押すと両方すぐ消え、保存
     expect(h.writes).toContain(inboxPath)
     expect(h.inbox()).toEqual(initial)
     const firstPanel = await draw()
+    await h.clock.advance(400)
     const secondSave = ui.press({ key: secondKey })
     await h.clock.settle()
     const secondPanel = await draw()
@@ -662,6 +737,27 @@ test('1行目の済を保存中に2行目も押すと両方すぐ消え、保存
       expect(panel).not.toContain('図を作成')
     }
     expect(secondPanel).not.toContain('図を更新')
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('済の連打では次の行を残し、最後の押下から400ミリ秒後に消せる', async ($, on) => {
+  const { h, ui, initial, firstKey, secondKey } = await donePanel($, on)
+  try {
+    await h.clock.advance(2000)
+    await ui.press({ key: firstKey })
+    const remaining = { ...initial, items: [initial.items[1]] }
+    expect(h.inbox()).toEqual(remaining)
+    await h.clock.advance(200)
+    await ui.press({ key: secondKey })
+    expect(h.inbox()).toEqual(remaining)
+    await h.clock.advance(200)
+    await ui.press({ key: secondKey })
+    expect(h.inbox()).toEqual(remaining)
+    await h.clock.advance(400)
+    await ui.press({ key: secondKey })
+    expect(h.inbox()).toEqual({ ...initial, items: [] })
   } finally {
     await ui.unmount()
   }
