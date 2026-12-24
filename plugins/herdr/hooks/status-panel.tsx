@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 import {
-  acknowledge, attachSequence, dismiss, InboxStore, isRecord, itemText, recordClear, recordFinish, recordReply,
+  acknowledge, attachSequence, dismiss, DISMISS_DELAY, InboxStore, isRecord, itemName, itemText, recordClear, recordFinish, recordReply,
   refresh as refreshInbox, repoName, rowKey, sentClear,
 } from './inbox'
 import type { Agent, Entries } from './inbox'
@@ -40,6 +40,23 @@ async function readAgents($: EngineInterface, binary: string, timeoutMs = 5000):
   return agents
 }
 
+async function readTabs($: EngineInterface, binary: string) {
+  const labels = new Map<string, string>()
+  try {
+    const { tabs } = await herdr($, binary, 5000, 'tab', 'list')
+    if (Array.isArray(tabs)) {
+      for (const tab of tabs) {
+        if (isRecord(tab) && typeof tab.tab_id === 'string' && typeof tab.label === 'string' && tab.label.trim()) {
+          labels.set(tab.tab_id, tab.label)
+        }
+      }
+    }
+  } catch {
+    // タブ一覧を取得できないときは保存済みの名前かリポジトリ名を使う。
+  }
+  return labels
+}
+
 async function readEntries($: EngineInterface, path: string): Promise<Entries> {
   if (!await $.fs.exists(path)) return {}
   const entries = JSON.parse(await $.fs.read(path))
@@ -51,63 +68,93 @@ async function readEntries($: EngineInterface, path: string): Promise<Entries> {
   return entries as Entries
 }
 
-function classify(agents: Agent[], current: string, entries: Entries, inbox: InboxStore): StatusPanel {
+type PanelData = {
+  agents: Agent[]
+  current: string
+  entries: Entries
+  tabs: Map<string, string>
+  warning: string
+}
+
+function classify({ agents, current, entries, tabs, warning }: PanelData, inbox: InboxStore, now: number) {
   const asks: StatusRow[] = []
   const done: StatusRow[] = []
   const working: StatusRow[] = []
   const reviews: StatusRow[] = []
-  const idle = new Set<string>()
+  const idle: { repo: string; name: string }[] = []
   for (const a of agents) {
     if (a.agent !== 'claude' || a.pane_id === current) continue
     const { task, ask, seq } = entries[a.pane_id] ?? {}
-    const name = repoName(a, entries)
+    const repo = repoName(a, entries)
+    const name = tabs.get(a.tab_id) ?? repo
     const blocked = a.agent_status === 'blocked'
 
     if (a.name?.startsWith('babysit-')) {
-      if (blocked) asks.push({ repo: name, text: '権限の確認に答える' })
-      else reviews.push({ repo: name, text: '#' + (a.name.match(/\d+$/)?.[0] ?? '') })
+      if (blocked) asks.push({ repo, name, text: '権限の確認に答える' })
+      else reviews.push({ repo, name, text: '#' + (a.name.match(/\d+$/)?.[0] ?? '') })
     } else if (blocked) {
       const text = seq !== undefined && seq === a.state_change_seq && ask
-      asks.push({ repo: name, text: text || '確認か質問に答える' })
+      asks.push({ repo, name, text: text || '確認か質問に答える' })
     } else if (a.agent_status === 'working' || inbox.paused.has(a.pane_id)) {
-      working.push({ repo: name, text: task || a.terminal_title_stripped || '' })
+      working.push({ repo, name, text: task || a.terminal_title_stripped || '' })
     } else {
-      idle.add(name)
+      idle.push({ repo, name })
     }
   }
 
   for (const item of inbox.unsaved) {
     const section = item.done ? done : asks
-    section.push({ repo: item.repo, text: itemText(item, entries) })
+    section.push({ repo: item.repo, name: itemName(item), text: itemText(item, entries) })
   }
-  const rows = new Map<string, { row: StatusRow; done?: boolean }>()
+  const rows = new Map<string, { row: StatusRow; done?: boolean; readyAt: number }>()
   for (const item of inbox.items) {
+    if (inbox.isDismissing(item)) continue
     const key = rowKey(item.pane, item.done)
-    const sequences = rows.get(key)?.row.inbox?.sequences ?? []
+    const previous = rows.get(key)
+    const sequences = previous?.row.inbox?.sequences ?? []
     sequences.push(item.seq)
+    const readyAt = Math.max(previous?.readyAt ?? 0, item.at + DISMISS_DELAY)
     const row = {
-      repo: item.repo, text: itemText(item, entries),
-      inbox: { key, n: item.n, pane: item.pane, sequences },
+      repo: item.repo, name: itemName(item), text: itemText(item, entries),
+      inbox: { key, n: item.n, pane: item.pane, sequences, dim: readyAt > now },
     }
-    rows.set(key, { row, done: item.done })
+    rows.set(key, { row, done: item.done, readyAt })
   }
+  let nextReady = Infinity
   for (const group of rows.values()) {
+    if (group.readyAt > now) nextReady = Math.min(nextReady, group.readyAt)
     const section = group.done ? done : asks
     section.push(group.row)
   }
-  for (const row of [...asks, ...done, ...working, ...reviews]) idle.delete(row.repo)
-  return {
-    asks, done, working, idle: [...idle], warning: '',
+  const busy = new Set([...asks, ...done, ...working, ...reviews].map(row => row.repo))
+  const idleNames = new Set(idle.filter(row => !busy.has(row.repo)).map(row => row.name))
+  const panel: StatusPanel = {
+    asks, done, working, idle: [...idleNames],
+    warning: [warning, inbox.warning, inbox.dismissalWarning].filter(Boolean).join('\n'),
     reviews: reviews.filter(review => !asks.some(ask =>
       ask.repo === review.repo && ask.text.match(/#\d+/g)?.includes(review.text)
     )),
   }
+  return { panel, nextReady }
 }
 
-async function save($: EngineInterface, panel: StatusPanel) {
-  if (JSON.stringify(await read($, status)) !== JSON.stringify(panel)) {
-    await update($, status, () => panel)
-  }
+function redraw($: EngineInterface, runtime: Runtime) {
+  const write = runtime.drawQueue.then(async () => {
+    const previous = await read($, status)
+    const now = await $.clock.now()
+    if (!runtime.timer || !runtime.panelData) return
+    const { panel, nextReady } = classify(runtime.panelData, runtime.inbox, now)
+    runtime.readyTimer?.cancel()
+    runtime.readyTimer = undefined
+    if (!runtime.closed && nextReady < Infinity) {
+      runtime.readyTimer = $.clock.after(nextReady - now, () => redraw($, runtime))
+    }
+    if (JSON.stringify(previous) !== JSON.stringify(panel)) {
+      await update($, status, () => panel)
+    }
+  })
+  runtime.drawQueue = write.catch(() => {})
+  return runtime.drawQueue
 }
 
 type Runtime = {
@@ -117,6 +164,9 @@ type Runtime = {
   cwd: string
   inbox: InboxStore
   agents: Agent[]
+  panelData?: PanelData
+  drawQueue: Promise<void>
+  readyTimer?: Timer
   paneId?: string
   poll?: AbortController
   closed: boolean
@@ -187,11 +237,9 @@ async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
         runtime.paneId = current
         agents = await readAgents($, runtime.binary)
       } catch {
-        if (runtime.timer) {
-          await save($, {
-            ...await read($, status),
-            warning: 'herdr を読めません。表示は古い可能性があります',
-          })
+        if (runtime.timer && runtime.panelData) {
+          runtime.panelData.warning = 'herdr を読めません。表示は古い可能性があります'
+          await redraw($, runtime)
         } else if (!runtime.retry && runtime.retries < 3) {
           runtime.retries++
           runtime.retry = $.clock.after(5000, () => {
@@ -210,6 +258,9 @@ async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
         if (runtime.timer) {
           runtime.timer.cancel()
           runtime.timer = undefined
+          runtime.readyTimer?.cancel()
+          runtime.readyTimer = undefined
+          runtime.panelData = undefined
           await $.ui.close({ id: PANE.id })
         }
         continue
@@ -228,11 +279,10 @@ async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
         !a.name?.startsWith('babysit-'))
       runtime.timer ??= $.clock.every(5000, () => refresh($, runtime))
       const inbox = runtime.inbox
-      await refreshInbox($, inbox, agents, workers, entries)
-      await save($, {
-        ...classify(agents, current, entries, inbox),
-        warning: [warning, inbox.warning].filter(Boolean).join('\n'),
-      })
+      const tabs = await readTabs($, runtime.binary)
+      await refreshInbox($, inbox, agents, workers, entries, tabs)
+      runtime.panelData = { agents, current, entries, tabs, warning }
+      await redraw($, runtime)
       if (shouldOpen) await open($, runtime, false)
     } while (runtime.pendingRenames)
   } catch {
@@ -306,7 +356,7 @@ async function recordWorkerClear($: EngineInterface, runtime: Runtime) {
 export const register: Register = on => {
   const runtime: Runtime = {
     binary: 'herdr', root: '', path: '', cwd: '', inbox: new InboxStore('', 'herdr'),
-    agents: [], retries: 0, closed: false, opening: false, refreshing: false,
+    agents: [], retries: 0, closed: false, opening: false, refreshing: false, drawQueue: Promise.resolve(),
   }
 
   on('session.start', async ($, e, next) => {
@@ -416,6 +466,8 @@ export const register: Register = on => {
   })
 
   on('ui.close', { id: PANE.id }, (_, e, next) => {
+    runtime.readyTimer?.cancel()
+    runtime.readyTimer = undefined
     if (e.origin.kind === 'person') runtime.closed = true
     return next(e)
   })
@@ -464,7 +516,7 @@ export const register: Register = on => {
         </Box>
       )
     }
-    const repoWidth = Math.min(13, Math.floor(e.props.bodyColumns / 3))
+    const nameWidth = Math.floor(e.props.bodyColumns / 3)
     return (
       <Box flexDirection="column" gap={1}>
         {groups.map(({ title, color, rows }) =>
@@ -472,29 +524,31 @@ export const register: Register = on => {
             <Text color={color} weight={color === 'success' ? undefined : 'bold'} wrap="truncate-end">
               {title} {rows.length}
             </Text>
-            {rows.map(({ repo, text, inbox }) =>
-              <Box flexDirection="row" paddingLeft={2} gap={2}>
+            {rows.map(({ name, text, inbox }, i) =>
+              <Box flexDirection="row" alignItems="flex-start" marginTop={i ? 1 : 0} paddingLeft={2} gap={2}>
                 {inbox?.n !== undefined && <Box width={3} flexShrink={0}><Text>{inbox.n}</Text></Box>}
-                <Box width={repoWidth} flexShrink={0}>
-                  <Text wrap="truncate-end">{repo.replace(/\s+/g, ' ')}</Text>
+                <Box width={nameWidth} flexShrink={0}>
+                  <Text wrap="wrap">{name.replace(/\s+/g, ' ')}</Text>
                 </Box>
                 <Box flexGrow={1} flexShrink={1}>
-                  <Text wrap="truncate-end">{text.replace(/\s+/g, ' ')}</Text>
+                  <Text wrap="wrap">{text.replace(/\s+/g, ' ')}</Text>
                 </Box>
                 {inbox && inbox.sequences.length > 1 &&
                   <Box flexShrink={0}><Text>ほか{inbox.sequences.length - 1}件</Text></Box>}
                 {inbox && <Box flexShrink={0}>
-                  <Button key={inbox.key} plain label="済" onPress={async () => {
-                    if (runtime.timer) await dismiss($, runtime.inbox, inbox.pane, inbox.sequences)
+                  <Button key={inbox.key} plain label="済" dimColor={inbox.dim} onPress={async () => {
+                    if (runtime.timer) {
+                      await dismiss($, runtime.inbox, inbox.pane, inbox.sequences, () => redraw($, runtime))
+                    }
                   }} />
                 </Box>}
               </Box>
             )}
           </Box>
         )}
-        {idle.length > 0 && <Text color="subtle" wrap="truncate-end">用事なし  {idle.join(', ')}</Text>}
+        {idle.length > 0 && <Text color="subtle" wrap="wrap">用事なし  {idle.join(', ')}</Text>}
         {warning && warning.split('\n').map(line =>
-          <Text color="warning" wrap="truncate-end">{line}</Text>
+          <Text color="warning" wrap="wrap">{line}</Text>
         )}
       </Box>
     )

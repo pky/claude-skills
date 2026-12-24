@@ -20,6 +20,7 @@ type Item = {
   pane: string
   seq: number
   repo: string
+  tab?: { id: string; label: string }
   text: string
   reply: boolean
   done?: boolean
@@ -68,6 +69,8 @@ function validInbox(value: unknown): value is Inbox {
         (item.n !== undefined && (typeof item.n !== 'number' || !Number.isInteger(item.n) || item.n < 1 || item.n > 999)) ||
         !Number.isSafeInteger(item.seq) || !Number.isSafeInteger(item.at) ||
         (item.stoppedAt !== undefined && !Number.isSafeInteger(item.stoppedAt)) ||
+        (item.tab !== undefined && (!isRecord(item.tab) || typeof item.tab.id !== 'string' ||
+          typeof item.tab.label !== 'string')) ||
         typeof item.repo !== 'string' || typeof item.text !== 'string' || typeof item.reply !== 'boolean' ||
         (item.done !== undefined && typeof item.done !== 'boolean') || (item.reply && item.done)) return false
     const row = rowKey(item.pane, item.done)
@@ -86,6 +89,10 @@ export function rowKey(pane: string, done?: boolean) {
 export function repoName(agent: Agent, entries: Entries) {
   const folder = (agent.foreground_cwd || agent.cwd || '').replace(/\/+$/, '').split('/').pop()
   return entries[agent.pane_id]?.repo || folder?.split('.feature-')[0] || ''
+}
+
+export function itemName(item: Item) {
+  return item.tab?.label ?? item.repo
 }
 
 export function itemText(item: Item, entries: Entries) {
@@ -107,6 +114,13 @@ function stripBold(paragraph: string[]) {
     .join('').split('\n')
 }
 
+function joinLines(lines: string[]) {
+  return lines.reduce((text, line) => {
+    const space = /[!-~]$/.test(text) && /^[!-~]/.test(line) ? ' ' : ''
+    return text + space + line
+  }, '')
+}
+
 function parseAnswer(screen: string, fromScreen = true): Answer {
   const lines = screen.split(/\r?\n/)
   if (fromScreen) {
@@ -124,20 +138,23 @@ function parseAnswer(screen: string, fromScreen = true): Answer {
       return { empty: true, declared: false, reply: false, paused: false, text: '' }
     }
   }
-  let paragraph: string[] = []
+  const raw: string[] = []
   while (lines.length) {
     const line = lines.pop()!
     if (!line.trim() || (fromScreen && /^\s*✻|^ {30}/.test(line))) {
-      if (paragraph.length) break
+      if (raw.length) break
       continue
     }
     if (fromScreen && /^\s*※ recap:/.test(line)) {
-      paragraph.length = 0
+      raw.length = 0
       continue
     }
-    const plain = fromScreen ? line : plainLine(line)
-    paragraph.unshift(plain.replace(/^(?:[⏺\s-]|\*(?!\*))+(?!\*)/, '').trimEnd())
+    raw.unshift(line)
   }
+  let paragraph = raw.map(line => {
+    const plain = fromScreen ? line : plainLine(line)
+    return plain.replace(/^(?:[⏺\s-]|\*(?!\*))+(?!\*)/, '').trimEnd()
+  })
   if (!paragraph.length || (fromScreen && /^[▐▝][▛▜█▀▝]/.test(paragraph[0]!))) {
     // 応答がないときも画面の読み取り失敗と同じく、完了を保留しない。
     return { declared: true, reply: false, paused: false, text: '' }
@@ -160,11 +177,14 @@ function parseAnswer(screen: string, fromScreen = true): Answer {
       text: text || paragraph[0] || '',
     }
   }
-  const text = paragraph.join('').replace(/[。）」』】〉》〕］)\]]+$/, '')
+  const text = joinLines(paragraph).replace(/[。）」』】〉》〕］)\]]+$/, '')
   const question = /[?？]/.test(text)
-  const firstLine = fromScreen ? paragraph[0] : paragraph.find(line => !line.startsWith('```'))
+  const start = fromScreen ? 0 : paragraph.findIndex(line => !line.startsWith('```'))
+  const end = raw.findIndex((line, i) => i > start &&
+    (/^\s*(?:[-*]|\d+\.)\s/.test(line) || paragraph[i]!.startsWith('```')))
+  const summary = start < 0 ? '' : joinLines(paragraph.slice(start, end < 0 ? undefined : end))
   return {
-    declared: false, reply: false, text: firstLine || '', question,
+    declared: false, reply: false, text: summary, question,
     paused: !question &&
       (/^(作業中|完了待ち)(?:$|[（(。:：])/.test(text) || /完了待ち(?:です)?$/.test(text)),
   }
@@ -280,6 +300,10 @@ function applyClears(inbox: Inbox, files: FileRecord[], now: number) {
 
 const noChange = 'パネルからは何も消していない。消すときは「1 見た」のように番号で送ると利用者に伝える'
 
+function normalizeName(name: string) {
+  return name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
 function acknowledged(items: Item[], text: string, now: number) {
   const match = text.match(/^(.*?)(?:の?[はをも]|の)?\s*(?:もう)?(?:見た|見ました|確認した|確認しました)よ?$/)
   if (!match) return []
@@ -294,19 +318,33 @@ function acknowledged(items: Item[], text: string, now: number) {
     if (!requested.every(n => numbers.has(n))) return []
     selected = items.filter(item => item.n !== undefined && requested.includes(item.n))
   } else if (target) {
-    selected = items.filter(item => item.repo.normalize('NFKC').toLowerCase() === target.toLowerCase())
+    const name = normalizeName(target)
+    if (items.some(item => item.tab && normalizeName(item.tab.label) === name && normalizeName(item.repo) !== name)) {
+      return []
+    }
+    selected = items.filter(item => normalizeName(item.repo) === name)
   } else return []
   return selected.filter(item => now - item.at >= 10000)
+}
+
+export const DISMISS_DELAY = 2000
+
+function contains(items: Item[], item: Item) {
+  return items.some(old => item.pane === old.pane && item.seq === old.seq && item.at === old.at)
 }
 
 export class InboxStore {
   queue = Promise.resolve()
   pending: Item[] = []
+  dismissing: Item[] = []
+  lastDismissAt = -Infinity
+  failedDismissals: Item[] = []
   pendingClears = new Map<string, ClearWindow>()
   activeClears = 0
   backupPending = false
   stopped = new Map<string, { seq: number; since: number; answer: Answer; path?: string }>()
   unsaved: Item[] = []
+  unsavedAdditions: Item[] = []
   processedMarkers = new Map<string, number>()
   answers = new Map<string, { seq: number; answer: Answer }>()
   items: Item[] = []
@@ -315,6 +353,19 @@ export class InboxStore {
   damaged = false
 
   constructor(readonly root: string, readonly binary: string) {}
+
+  isDismissing(item: Item) {
+    return contains(this.dismissing, item)
+  }
+
+  get dismissalWarning() {
+    this.failedDismissals = this.failedDismissals.filter(item => contains(this.items, item))
+    return this.failedDismissals.length ? '済を保存できませんでした。もう一度押してください' : ''
+  }
+
+  restoreUnsaved() {
+    this.items = [...this.items, ...this.unsavedAdditions.filter(item => !contains(this.items, item))]
+  }
 }
 
 function parseInbox(text: string): Inbox | undefined {
@@ -388,9 +439,7 @@ async function change(
       const { version, inbox, text } = data
       store.items = inbox.items
       const before = JSON.stringify(inbox)
-      inbox.items = inbox.items.filter(item => !store.pending.some(old =>
-        item.pane === old.pane && item.seq === old.seq && item.at === old.at
-      ))
+      inbox.items = inbox.items.filter(item => !contains(store.pending, item))
       const pendingClears = new Map(store.pendingClears)
       if (pendingClears.size) applyPendingClears(inbox, pendingClears)
       edit(inbox)
@@ -440,20 +489,36 @@ export async function acknowledge($: EngineInterface, store: InboxStore, text: s
   })
   if (!removed?.length) return noChange
   if (!saved) return '保存に失敗した。次の更新でやり直す'
-  const labels = new Set(removed.map(item => (item.n === undefined ? '' : item.n + '番 ') + item.repo))
+  const labels = new Set(removed.map(item => (item.n === undefined ? '' : item.n + '番 ') + itemName(item)))
   return 'パネルから' + [...labels].join('、') + 'を消した。'
 }
 
-export async function dismiss($: EngineInterface, store: InboxStore, pane: string, sequences: number[]) {
+export async function dismiss(
+  $: EngineInterface, store: InboxStore, pane: string, sequences: number[], redraw: () => Promise<void>,
+) {
   const now = await $.clock.now().catch(() => undefined)
   if (now === undefined) return
-  await change($, store, inbox => {
-    const selected = inbox.items.filter(item =>
-      item.pane === pane && sequences.includes(item.seq) && now - item.at >= 2000
-    )
-    store.pending.push(...selected)
-    inbox.items = inbox.items.filter(item => !selected.includes(item))
+  store.restoreUnsaved()
+  const pressed = store.items.filter(item => item.pane === pane && sequences.includes(item.seq))
+  const ready = pressed.filter(item => now - item.at >= DISMISS_DELAY)
+  if (ready.length < pressed.length) {
+    $.ui.toast('出たばかりの項目です。2秒たってから押してください')
+  }
+  const repeated = now - store.lastDismissAt < 400
+  if (repeated || ready.length) store.lastDismissAt = now
+  if (repeated) return
+  const selected = ready.filter(item => !store.isDismissing(item))
+  if (!selected.length) return
+  store.failedDismissals = store.failedDismissals.filter(item => !contains(selected, item))
+  store.dismissing.push(...selected)
+  await redraw()
+  const saved = await change($, store, inbox => {
+    inbox.items = inbox.items.filter(item => !contains(selected, item))
   })
+  store.dismissing = store.dismissing.filter(item => !contains(selected, item))
+  store.restoreUnsaved()
+  store.failedDismissals.push(...selected.filter(item => saved === false || contains(store.unsavedAdditions, item)))
+  await redraw()
 }
 
 export async function sentClear($: EngineInterface, store: InboxStore, target: string, start: number, end?: number) {
@@ -540,7 +605,9 @@ async function cleanup($: EngineInterface, store: InboxStore, files: FileRecord[
   }
 }
 
-export async function refresh($: EngineInterface, store: InboxStore, agents: Agent[], workers: Agent[], entries: Entries) {
+export async function refresh(
+  $: EngineInterface, store: InboxStore, agents: Agent[], workers: Agent[], entries: Entries, tabs: Map<string, string>,
+) {
   const [snapshot, clears, replies, finishes] = await Promise.all([
     readInbox($, store.root + '/inbox.json'),
     records($, store.root, 'cleared').catch(() => ({ files: [], invalid: true })),
@@ -553,6 +620,12 @@ export async function refresh($: EngineInterface, store: InboxStore, agents: Age
   }
   const codexTabs = new Set(agents.filter(a => a.agent === 'codex' && a.agent_status === 'working').map(a => a.tab_id))
   const byPane = new Map(workers.map(a => [a.pane_id, a]))
+  const updateTab = (item: Item) => {
+    const id = byPane.get(item.pane)?.tab_id ?? item.tab?.id
+    if (id === undefined) return
+    const label = tabs.get(id)
+    if (label && (item.tab?.id !== id || item.tab.label !== label)) item.tab = { id, label }
+  }
   const excluded = new Set(agents.filter(a => a.agent === 'claude' && !byPane.has(a.pane_id)).map(a => a.pane_id))
   const processed = (file: FileRecord) => store.processedMarkers.get(file.path) === file.at
   const finished = (finishes.files as Finished[]).filter(file => !processed(file)).sort((a, b) => a.at - b.at)
@@ -654,6 +727,7 @@ export async function refresh($: EngineInterface, store: InboxStore, agents: Age
       if (paused && waiting(store, pane, commandWait ? previous.seq : seq, answer, now)) continue
       addItem(inbox, entries, agent, seq, { ...answer, paused }, now)
     }
+    inbox.items.forEach(updateTab)
     additions.push(...inbox.items.slice(start))
   }, () => {
     // 本体の保存後にバックアップや記録の削除が失敗しても二重登録しない。
@@ -683,18 +757,23 @@ export async function refresh($: EngineInterface, store: InboxStore, agents: Age
         continue
       }
       const text = answer.text || agent.terminal_title_stripped?.trim() || '結果を確かめる'
-      store.unsaved.push({
+      const item: Item = {
         pane: agent.pane_id, seq: agent.completion_seq!, repo: repoName(agent, entries),
         text, done: answer.done, reply: answer.reply, at: now,
-      })
+      }
+      updateTab(item)
+      store.unsaved.push(item)
     }
   }
   if (finishes.invalid) store.warning = [store.warning, 'finished を読めません'].filter(Boolean).join('\n')
   if (saved !== true) {
     // 保存に失敗しても未確認の行は残し、新しい完了も表示する。
-    const fresh = additions.filter(item => !store.items.some(old => old.pane === item.pane && old.seq === item.seq))
-    store.items = [...store.items, ...fresh]
+    store.unsavedAdditions = additions.filter(item =>
+      !store.items.some(old => old.pane === item.pane && old.seq === item.seq)
+    )
+    store.items = [...store.items, ...store.unsavedAdditions]
     return
   }
+  store.unsavedAdditions = []
   await cleanup($, store, consumed)
 }

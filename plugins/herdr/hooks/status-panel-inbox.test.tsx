@@ -42,6 +42,7 @@ function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?
   const clock = mock.clock(on, { now })
   mock.env(on, { HERDR_ENV: '1', HOME: '/home/user', HERDR_BIN_PATH: '/bin/herdr' })
   const agents = [worker(first, 10), worker(second, 20, 'idle')]
+  const tabs: { tab_id: string; label: string }[] = []
   const screens = new Map<string, string>()
   const reads: string[] = []
   const files = new Map<string, string>()
@@ -78,6 +79,9 @@ function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?
       if (delay) await clock.sleep(delay)
       if (failures.delete('current')) return result('', 1)
       return json({ pane: { pane_id: current } })
+    }
+    if (noun === 'tab' && verb === 'list') {
+      return failures.has('tabs') ? result('', 1) : json({ type: 'tab_list', tabs })
     }
     if (noun === 'agent' && verb === 'list') {
       lists.push(clock.now())
@@ -175,6 +179,11 @@ function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?
     filesAtTurn.push([...files.keys()])
     return { text: e.answer }
   })
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.panes', () => ({ value: [] }))
 
@@ -205,10 +214,58 @@ function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?
   }
   return {
     delays, drafts, turns, filesAtTurn, prompts, ends, checks, lists, renames, versions,
-    agents, clock, screens, reads, files, fileReads, writes, commands, recorded,
-    failures, inbox, start, move, clear, submit, mount, draw,
+    agents, tabs, clock, screens, reads, files, fileReads, writes, commands, recorded,
+    failures, inbox, start, move, clear, submit, mount, draw, toasts,
   }
 }
+
+test('タブ名でワーカーを見分け、改名とタブの終了後もペインごとに応答の全文を残す', async ($, on) => {
+  const h = setup($, on)
+  const third = 'wC:p3'
+  h.tabs.push({ tab_id: 't1', label: 'タブ1' }, { tab_id: 't2', label: 'タブ2' })
+  h.agents[0]!.tab_id = 't1'
+  h.agents[1]!.tab_id = 't2'
+  h.agents.push({ ...worker(third, 30), tab_id: 't1' })
+  h.screens.set(first, '⏺ 図を作成')
+  h.screens.set(second, '⏺ 図を更新')
+  h.screens.set(third, '⏺ すべての図を確認して\n  説明文を修正しました。')
+  const full = 'すべての図を確認して説明文を修正しました。'
+  await h.start()
+  expect(await h.draw()).toContain('あなたの番31タブ1図を作成2タブ2図を更新3タブ1' + full)
+  expect(h.inbox()?.items).toMatchObject([
+    { pane: first, tab: { id: 't1', label: 'タブ1' } },
+    { pane: second, tab: { id: 't2', label: 'タブ2' } },
+    { pane: third, tab: { id: 't1', label: 'タブ1' }, text: full },
+  ])
+  await h.clock.advance(10000)
+  expect(h.writes).toEqual([inboxPath, backup])
+  await h.submit('1 見た')
+  expect(h.inbox()?.items.map(i => i.pane)).toEqual([second, third])
+  await h.clock.advance(5000)
+  expect(await h.draw()).toContain('あなたの番22タブ2図を更新3タブ1' + full)
+
+  h.tabs[0]!.label = 'タブ3'
+  await h.clock.advance(5000)
+  expect(await h.draw()).toContain('3タブ3' + full)
+  expect(h.inbox()?.items[1]).toMatchObject({ tab: { id: 't1', label: 'タブ3' } })
+  h.agents.splice(0)
+  h.tabs.splice(0)
+  await h.clock.advance(5000)
+  expect(await h.draw()).toContain('あなたの番22タブ2図を更新3タブ3' + full)
+
+  h.tabs.push({ tab_id: 't4', label: 'タブ4' })
+  h.agents.push({ ...worker('wC:p4', 0, 'idle'), tab_id: 't4', cwd: '/works/repo-a' })
+  h.screens.set('wC:p4', '▐▛███▜▌ Claude Code')
+  await h.clock.advance(5000)
+  expect(await h.draw()).toContain('用事なしタブ4')
+  h.agents[0]!.agent_status = 'working'
+  h.failures.add('tabs')
+  await h.clock.advance(5000)
+  const panel = await h.draw()
+  expect(panel).toContain('あなたの番22タブ2図を更新3タブ3' + full)
+  expect(panel).toContain('作業中1repo-a図の確認')
+  expect(h.inbox()?.items.map(i => i.pane)).toEqual([second, third])
+})
 
 test('宣言なしの完了を入力欄の作業中という返答案で取りこぼさない', async ($, on) => {
   const h = setup($, on)
@@ -220,6 +277,18 @@ test('宣言なしの完了を入力欄の作業中という返答案で取り�
   expect(h.inbox()?.seen).toEqual({ [first]: 10 })
   expect(h.writes).toEqual([inboxPath, backup])
   expect(await h.draw()).toContain('あなたの番11app図を3枚作成')
+})
+
+test('宣言なしの応答は英語の折り返しに空白を補い、日本語はそのままつなぐ', async ($, on) => {
+  const h = setup($, on)
+  h.agents[1] = worker(second, 20)
+  h.screens.set(first, '⏺ Fixed the bug and\n  updated the tests')
+  h.screens.set(second, '⏺ 不具合を修正して\n  テストを更新しました')
+  await h.start()
+  expect(h.inbox()?.items.map(item => item.text)).toEqual([
+    'Fixed the bug and updated the tests',
+    '不具合を修正してテストを更新しました',
+  ])
 })
 
 test('右寄せの残量表示と処理時間を飛ばして最後の応答の1行目を残す', async ($, on) => {
@@ -450,6 +519,41 @@ test('1 見たで1だけを消し、再起動しても同じ停止を戻さな�
   expect(h.inbox()?.seen).toEqual(saved().seen)
 })
 
+test('タブ名と別のリポジトリ名が重なるときは番号でだけ消し、返事にタブ名を出す', async ($, on) => {
+  const initial = {
+    ...saved(),
+    items: [
+      { ...item(1, first, 10), repo: 'repo-a', tab: { id: 't1', label: 'repo-b' } },
+      { ...item(2, second, 20), repo: 'repo-b', tab: { id: 't2', label: 'タブ2' } },
+    ],
+  }
+  const h = setup($, on, initial)
+  await h.start()
+  expect(await h.draw()).toContain('あなたの番21repo-b図を作成2タブ2図を作成')
+  const byName = await h.submit('repo-b 見た')
+  const afterName = h.inbox()?.items
+  const byNumber = await h.submit('1 見た')
+  expect(afterName).toEqual(initial.items)
+  expect(byName.join('')).toContain('パネルからは何も消していない')
+  expect(h.inbox()?.items).toEqual([initial.items[1]])
+  expect(byNumber.join('')).toContain('1番 repo-b')
+})
+
+test('末尾に空白のあるタブ名が別のリポジトリ名と重なるときは見たで消さない', async ($, on) => {
+  const initial = {
+    ...saved(),
+    items: [
+      { ...item(1, first, 10), repo: 'repo-a', tab: { id: 't1', label: 'repo-b ' } },
+      { ...item(2, second, 20), repo: 'repo-b' },
+    ],
+  }
+  const h = setup($, on, initial)
+  await h.start()
+  const context = await h.submit('repo-b 見た')
+  expect(h.inbox()?.items).toEqual(initial.items)
+  expect(context.join('')).toContain('パネルからは何も消していない')
+})
+
 test('存在しない番号や修正依頼では消さず、見たいと未確認の文には説明を付けない', async ($, on) => {
   const h = setup($, on, saved())
   await h.start()
@@ -476,6 +580,291 @@ test('同じ番号でも登録から10秒未満の項目は見たと送っても
   expect(h.inbox()?.items).toHaveLength(2)
   expect(h.inbox()?.items).toContainEqual(item(2, second, 20))
   expect(h.inbox()?.items).toContainEqual(initial.items[2])
+})
+
+async function donePanel($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], at = now - 10000, extra?: ReturnType<typeof item>) {
+  const initial: Inbox = saved()
+  initial.items[0]!.at = at
+  initial.items[1]!.text = '図を更新'
+  if (extra) {
+    initial.items.push(extra)
+    initial.next++
+    initial.seen[extra.pane] = extra.seq
+  }
+  const h = setup($, on, initial)
+  await h.start()
+  const ui = await h.mount()
+  const buttons = await ui.findAll({ type: 'Button', text: '済' })
+  const firstKey = buttons[0]?.key
+  const secondKey = buttons[1]?.key
+  if (!firstKey || !secondKey) throw new Error('2行分の済ボタンがない')
+  const draw = async () => {
+    await ui.redraw()
+    return (await ui.findAll({ type: 'Text' })).map(row => row.text).join('').replace(/\s+/g, '')
+  }
+  return { h, ui, initial, firstKey, secondKey, draw }
+}
+
+test('済を押すと保存中に対象の行だけが消え、保存後も戻らない', async ($, on) => {
+  const { h, ui, initial, firstKey, draw } = await donePanel($, on)
+  try {
+    h.delays.set(inboxPath, 1000)
+    const pending = ui.press({ key: firstKey })
+    await h.clock.settle()
+    expect(h.writes).toContain(inboxPath)
+    const saving = await draw()
+    const before = h.inbox()
+    await h.clock.advance(1000)
+    await pending
+    expect(before).toEqual(initial)
+    expect(h.inbox()).toEqual({ ...initial, items: [initial.items[1]] })
+    const savedPanel = await draw()
+    for (const panel of [saving, savedPanel]) {
+      expect(panel).toContain('あなたの番12app図を更新')
+      expect(panel).not.toContain('図を作成')
+    }
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('済の保存に失敗した行と警告は次の更新でも残り、再試行に成功すると消える', async ($, on) => {
+  const { h, ui, initial, firstKey, draw } = await donePanel($, on)
+  const warning = '済を保存できませんでした。もう一度押してください'
+  try {
+    h.failures.add(inboxPath)
+    await ui.press({ key: firstKey })
+    expect(h.writes).toContain(inboxPath)
+    const failed = await draw()
+    expect(h.inbox()).toEqual(initial)
+    h.failures.delete(inboxPath)
+    await h.clock.advance(5000)
+    const refreshed = await draw()
+    expect(h.inbox()).toEqual(initial)
+    for (const panel of [failed, refreshed]) {
+      expect(panel).toContain('あなたの番21app図を作成2app図を更新')
+      expect(panel).toContain(warning)
+    }
+    await ui.press({ key: firstKey })
+    expect(h.inbox()).toEqual({ ...initial, items: [initial.items[1]] })
+    const retried = await draw()
+    expect(retried).toContain('あなたの番12app図を更新')
+    expect(retried).not.toContain('図を作成')
+    expect(retried).not.toContain(warning)
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('未保存の完了に済を押すと2行と警告が残り、次の更新で2件を保存して警告を消す', async ($, on) => {
+  const h = setup($, on)
+  h.agents[1] = worker(second, 20)
+  h.screens.set(first, '⏺ 図を作成')
+  h.screens.set(second, '⏺ 図を更新')
+  h.failures.add(inboxPath)
+  await h.start()
+  const rows = 'あなたの番21app図を作成2app図を更新'
+  const warning = '済を保存できませんでした。もう一度押してください'
+  expect(await h.draw()).toContain(rows)
+  expect(h.inbox()).toBeUndefined()
+  h.failures.delete(inboxPath)
+  await h.clock.advance(2000)
+  const ui = await h.mount()
+  try {
+    const buttons = await ui.findAll({ type: 'Button', text: '済' })
+    expect(buttons).toHaveLength(2)
+    const firstKey = buttons[0]?.key
+    if (!firstKey) throw new Error('1行目の済ボタンがない')
+    await ui.press({ key: firstKey })
+    const draw = async () => {
+      await ui.redraw()
+      return (await ui.findAll({ type: 'Text' })).map(row => row.text).join('').replace(/\s+/g, '')
+    }
+    const afterPress = await draw()
+    const beforeRefresh = h.inbox()
+    await h.clock.advance(3000)
+    const refreshed = await draw()
+    expect(beforeRefresh).toBeUndefined()
+    expect(h.inbox()?.items).toMatchObject([
+      { n: 1, pane: first, seq: 10, text: '図を作成' },
+      { n: 2, pane: second, seq: 20, text: '図を更新' },
+    ])
+    expect(refreshed).toContain(rows)
+    expect(refreshed).not.toContain(warning)
+    expect(afterPress).toContain(rows)
+    expect(afterPress).toContain(warning)
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('未保存の2行に1 見たを送って更新前に1行目の済を押すと2行と警告が残る', async ($, on) => {
+  const h = setup($, on)
+  h.agents[1] = worker(second, 20)
+  h.screens.set(first, '⏺ 図を作成')
+  h.screens.set(second, '⏺ 図を更新')
+  h.failures.add(inboxPath)
+  await h.start()
+  const rows = 'あなたの番21app図を作成2app図を更新'
+  expect(await h.draw()).toContain(rows)
+  expect(h.inbox()).toBeUndefined()
+  h.failures.delete(inboxPath)
+  await h.clock.advance(2000)
+  const ui = await h.mount()
+  try {
+    const buttons = await ui.findAll({ type: 'Button', text: '済' })
+    expect(buttons).toHaveLength(2)
+    const firstKey = buttons[0]?.key
+    if (!firstKey) throw new Error('1行目の済ボタンがない')
+    await h.submit('1 見た')
+    await ui.press({ key: firstKey })
+    await ui.redraw()
+    const panel = (await ui.findAll({ type: 'Text' })).map(row => row.text).join('').replace(/\s+/g, '')
+    expect(panel).toContain(rows)
+    expect(panel).toContain('済を保存できませんでした。もう一度押してください')
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('済を押す前に始まった更新の途中でも完了後でも消した行は戻らない', async ($, on) => {
+  const { h, ui, initial, firstKey, draw } = await donePanel($, on)
+  try {
+    const third = 'wC:p3'
+    h.agents.push(worker(third, 30))
+    h.screens.set(third, '⏺ 図を追加')
+    h.delays.set(third, 1000)
+    await h.clock.advance(5000)
+    expect(h.reads).toContain(third)
+    await ui.press({ key: firstKey })
+    const pressed = await draw()
+    await h.clock.advance(999)
+    const updating = await draw()
+    expect(h.inbox()).toEqual({ ...initial, items: [initial.items[1]] })
+    await h.clock.advance(1)
+    const updated = await draw()
+    expect(h.inbox()?.items).toEqual([
+      initial.items[1], { ...item(3, third, 30), text: '図を追加', at: h.clock.now() },
+    ])
+    expect(updated).toContain('図を追加')
+    for (const panel of [pressed, updating, updated]) {
+      expect(panel).toContain('図を更新')
+      expect(panel).not.toContain('図を作成')
+    }
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('1行目の済を保存中に2行目も押すと両方すぐ消え、保存後も残らない', async ($, on) => {
+  const third = { ...item(3, 'wC:p3', 30), text: '図を追加' }
+  const { h, ui, initial, firstKey, secondKey, draw } = await donePanel($, on, now - 10000, third)
+  try {
+    h.delays.set(inboxPath, 1000)
+    const firstSave = ui.press({ key: firstKey })
+    await h.clock.settle()
+    expect(h.writes).toContain(inboxPath)
+    expect(h.inbox()).toEqual(initial)
+    const firstPanel = await draw()
+    await h.clock.advance(400)
+    const secondSave = ui.press({ key: secondKey })
+    await h.clock.settle()
+    const secondPanel = await draw()
+    const before = h.inbox()
+    await h.clock.advance(2000)
+    await Promise.all([firstSave, secondSave])
+    expect(before).toEqual(initial)
+    expect(h.inbox()).toEqual({ ...initial, items: [third] })
+    expect(firstPanel).toContain('図を更新')
+    for (const panel of [firstPanel, secondPanel]) {
+      expect(panel).toContain('図を追加')
+      expect(panel).not.toContain('図を作成')
+    }
+    expect(secondPanel).not.toContain('図を更新')
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('済の連打では次の行を残し、最後の押下から400ミリ秒後に消せる', async ($, on) => {
+  const { h, ui, initial, firstKey, secondKey } = await donePanel($, on)
+  try {
+    await h.clock.advance(2000)
+    await ui.press({ key: firstKey })
+    const remaining = { ...initial, items: [initial.items[1]] }
+    expect(h.inbox()).toEqual(remaining)
+    await h.clock.advance(200)
+    await ui.press({ key: secondKey })
+    expect(h.inbox()).toEqual(remaining)
+    await h.clock.advance(200)
+    await ui.press({ key: secondKey })
+    expect(h.inbox()).toEqual(remaining)
+    await h.clock.advance(400)
+    await ui.press({ key: secondKey })
+    expect(h.inbox()).toEqual({ ...initial, items: [] })
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('済の連打でトーストが出た押下から400ミリ秒未満なら2行目を残す', async ($, on) => {
+  const initial = saved()
+  initial.items[1]!.at = now - 1600
+  const h = setup($, on, initial)
+  await h.start()
+  const ui = await h.mount()
+  try {
+    const buttons = await ui.findAll({ type: 'Button', text: '済' })
+    const firstKey = buttons[0]?.key
+    const secondKey = buttons[1]?.key
+    if (!firstKey || !secondKey) throw new Error('2行分の済ボタンがない')
+    await ui.press({ key: firstKey })
+    const remaining = { ...initial, items: [initial.items[1]] }
+    expect(h.inbox()).toEqual(remaining)
+    await h.clock.advance(300)
+    await ui.press({ key: secondKey })
+    expect(h.toasts).toEqual(['出たばかりの項目です。2秒たってから押してください'])
+    expect(h.inbox()).toEqual(remaining)
+    await h.clock.advance(150)
+    await ui.press({ key: secondKey })
+    expect(h.inbox()).toEqual(remaining)
+    await h.clock.advance(400)
+    await ui.press({ key: secondKey })
+    expect(h.inbox()).toEqual({ ...initial, items: [] })
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('済ボタンは2秒未満なら薄く押すとトーストが出て消えず、2秒で通常表示になり押すと消える', async ($, on) => {
+  const { h, ui, initial, firstKey, draw } = await donePanel($, on, now)
+  const message = '出たばかりの項目です。2秒たってから押してください'
+  try {
+    await h.clock.advance(1999)
+    await ui.redraw()
+    const early = await ui.findAll({ type: 'Button', text: '済' })
+    expect(early).toHaveLength(2)
+    expect(early.find(button => button.key === firstKey)?.props.dimColor).toBe(true)
+    await ui.press({ key: firstKey })
+    expect(h.inbox()).toEqual(initial)
+    expect(h.toasts).toEqual([message])
+    expect(await draw()).toContain('あなたの番21app図を作成2app図を更新')
+    await h.clock.advance(1)
+    await ui.redraw()
+    const ready = await ui.findAll({ type: 'Button', text: '済' })
+    expect(ready).toHaveLength(2)
+    const button = ready.find(button => button.key === firstKey)
+    if (!button) throw new Error('2秒後に済ボタンがない')
+    expect(button.props.dimColor).not.toBe(true)
+    await ui.press({ key: firstKey })
+    expect(h.inbox()).toEqual({ ...initial, items: [initial.items[1]] })
+    expect(h.toasts).toEqual([message])
+    const panel = await draw()
+    expect(panel).toContain('あなたの番12app図を更新')
+    expect(panel).not.toContain('図を作成')
+  } finally {
+    await ui.unmount()
+  }
 })
 
 test('済は描画時の項目だけを消し、同じペインの新しい完了を残す', async ($, on) => {
