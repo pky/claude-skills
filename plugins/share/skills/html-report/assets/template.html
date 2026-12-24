@@ -74,7 +74,7 @@
     .after { background: var(--note); }
 
     figure { margin: 20px 0 0; }
-    figure img, figure svg { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: zoom-in; }
+    figure > img, figure > svg { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: zoom-in; }
     figcaption { margin-top: 6px; color: var(--muted); font-size: 0.85rem; }
 
     #zoom { width: 96vw; height: 96vh; max-width: none; max-height: none; padding: 16px; border: 0; border-radius: 8px; background: #fff; cursor: zoom-out; }
@@ -127,6 +127,8 @@
     @media print {
       body, section#summary, .decision, .change, .note, .before, .after, code { background: #fff; color: #000; }
       body { font-size: 11pt; }
+      details::details-content { content-visibility: visible; block-size: auto; overflow: visible; }
+      figure { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       .page { max-width: none; padding: 0; }
       .point-row { grid-template-columns: minmax(0, 1fr); }
       h2, h3 { break-after: avoid; }
@@ -157,7 +159,7 @@
         <div>
           <p>現行の窓口は部署ごとに分散。受付担当の負荷と案内の漏れを確認できる、2部署に絞った先行運用を提案。</p>
           <figure>
-            <!-- src に diagram-design で書き出した SVG の相対パスを書き、inline_images.py で埋め込む -->
+            <!-- 画像は src に相対パスを書き、inline_images.py で埋め込む -->
             <img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" alt="窓口の一本化後の受付の流れ" width="640" height="240">
             <figcaption>図1 窓口の一本化後の受付の流れ</figcaption>
           </figure>
@@ -271,8 +273,7 @@
   <script>
     const zoom = document.getElementById('zoom');
 
-    for (const image of document.querySelectorAll('figure img, figure svg')) {
-      if (image.parentElement.closest('svg')) continue;
+    for (const image of document.querySelectorAll('figure > img, figure > svg')) {
       const open = () => {
         const copy = image.cloneNode(true);
         copy.removeAttribute('tabindex');

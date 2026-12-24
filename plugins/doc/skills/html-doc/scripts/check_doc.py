@@ -135,12 +135,6 @@ class DocumentCheck(HTMLParser):
                     self.check_reference(location, url)
             else:
                 self.check_reference(location, value)
-        if tag == "img":
-            src = attributes.get("src") or ""
-            if src.lower().startswith("data:image/png"):
-                self.failures.append(f"PNG の <img> を <svg> に置き換える: {src.partition(',')[0]!r}")
-            elif src.lower().endswith(".png"):
-                self.failures.append(f"PNG の <img> を <svg> に置き換える: {src!r}")
         if attributes.get("style"):
             self.check_css(attributes["style"], f"<{tag} style>")
 
