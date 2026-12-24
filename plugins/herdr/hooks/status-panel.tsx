@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 import {
-  acknowledge, attachSequence, dismiss, InboxStore, isRecord, itemText, recordClear, recordFinish, recordReply,
+  acknowledge, attachSequence, dismiss, DISMISS_DELAY, InboxStore, isRecord, itemText, recordClear, recordFinish, recordReply,
   refresh as refreshInbox, repoName, rowKey, sentClear,
 } from './inbox'
 import type { Agent, Entries } from './inbox'
@@ -68,9 +68,15 @@ async function readEntries($: EngineInterface, path: string): Promise<Entries> {
   return entries as Entries
 }
 
-function classify(
-  agents: Agent[], current: string, entries: Entries, inbox: InboxStore, tabs: Map<string, string>,
-): StatusPanel {
+type PanelData = {
+  agents: Agent[]
+  current: string
+  entries: Entries
+  tabs: Map<string, string>
+  warning: string
+}
+
+function classify({ agents, current, entries, tabs, warning }: PanelData, inbox: InboxStore, now: number) {
   const asks: StatusRow[] = []
   const done: StatusRow[] = []
   const working: StatusRow[] = []
@@ -100,35 +106,55 @@ function classify(
     const section = item.done ? done : asks
     section.push({ repo: item.repo, name: item.tab?.label ?? item.repo, text: itemText(item, entries) })
   }
-  const rows = new Map<string, { row: StatusRow; done?: boolean }>()
+  const rows = new Map<string, { row: StatusRow; done?: boolean; readyAt: number }>()
   for (const item of inbox.items) {
+    if (inbox.isDismissing(item)) continue
     const key = rowKey(item.pane, item.done)
-    const sequences = rows.get(key)?.row.inbox?.sequences ?? []
+    const previous = rows.get(key)
+    const sequences = previous?.row.inbox?.sequences ?? []
     sequences.push(item.seq)
+    const readyAt = Math.max(previous?.readyAt ?? 0, item.at + DISMISS_DELAY)
     const row = {
       repo: item.repo, name: item.tab?.label ?? item.repo, text: itemText(item, entries),
-      inbox: { key, n: item.n, pane: item.pane, sequences },
+      inbox: { key, n: item.n, pane: item.pane, sequences, dim: readyAt > now },
     }
-    rows.set(key, { row, done: item.done })
+    rows.set(key, { row, done: item.done, readyAt })
   }
+  let nextReady = Infinity
   for (const group of rows.values()) {
+    if (group.readyAt > now) nextReady = Math.min(nextReady, group.readyAt)
     const section = group.done ? done : asks
     section.push(group.row)
   }
   const busy = new Set([...asks, ...done, ...working, ...reviews].map(row => row.repo))
   const idleNames = new Set(idle.filter(row => !busy.has(row.repo)).map(row => row.name))
-  return {
-    asks, done, working, idle: [...idleNames], warning: '',
+  const panel: StatusPanel = {
+    asks, done, working, idle: [...idleNames],
+    warning: [warning, inbox.warning, inbox.dismissalWarning].filter(Boolean).join('\n'),
     reviews: reviews.filter(review => !asks.some(ask =>
       ask.repo === review.repo && ask.text.match(/#\d+/g)?.includes(review.text)
     )),
   }
+  return { panel, nextReady }
 }
 
-async function save($: EngineInterface, panel: StatusPanel) {
-  if (JSON.stringify(await read($, status)) !== JSON.stringify(panel)) {
-    await update($, status, () => panel)
-  }
+function redraw($: EngineInterface, runtime: Runtime) {
+  const write = runtime.drawQueue.then(async () => {
+    const previous = await read($, status)
+    const now = await $.clock.now()
+    if (!runtime.timer || !runtime.panelData) return
+    const { panel, nextReady } = classify(runtime.panelData, runtime.inbox, now)
+    runtime.readyTimer?.cancel()
+    runtime.readyTimer = undefined
+    if (!runtime.closed && nextReady < Infinity) {
+      runtime.readyTimer = $.clock.after(nextReady - now, () => redraw($, runtime))
+    }
+    if (JSON.stringify(previous) !== JSON.stringify(panel)) {
+      await update($, status, () => panel)
+    }
+  })
+  runtime.drawQueue = write.catch(() => {})
+  return runtime.drawQueue
 }
 
 type Runtime = {
@@ -138,6 +164,9 @@ type Runtime = {
   cwd: string
   inbox: InboxStore
   agents: Agent[]
+  panelData?: PanelData
+  drawQueue: Promise<void>
+  readyTimer?: Timer
   paneId?: string
   poll?: AbortController
   closed: boolean
@@ -208,11 +237,9 @@ async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
         runtime.paneId = current
         agents = await readAgents($, runtime.binary)
       } catch {
-        if (runtime.timer) {
-          await save($, {
-            ...await read($, status),
-            warning: 'herdr を読めません。表示は古い可能性があります',
-          })
+        if (runtime.timer && runtime.panelData) {
+          runtime.panelData.warning = 'herdr を読めません。表示は古い可能性があります'
+          await redraw($, runtime)
         } else if (!runtime.retry && runtime.retries < 3) {
           runtime.retries++
           runtime.retry = $.clock.after(5000, () => {
@@ -231,6 +258,9 @@ async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
         if (runtime.timer) {
           runtime.timer.cancel()
           runtime.timer = undefined
+          runtime.readyTimer?.cancel()
+          runtime.readyTimer = undefined
+          runtime.panelData = undefined
           await $.ui.close({ id: PANE.id })
         }
         continue
@@ -251,10 +281,8 @@ async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
       const inbox = runtime.inbox
       const tabs = await readTabs($, runtime.binary)
       await refreshInbox($, inbox, agents, workers, entries, tabs)
-      await save($, {
-        ...classify(agents, current, entries, inbox, tabs),
-        warning: [warning, inbox.warning].filter(Boolean).join('\n'),
-      })
+      runtime.panelData = { agents, current, entries, tabs, warning }
+      await redraw($, runtime)
       if (shouldOpen) await open($, runtime, false)
     } while (runtime.pendingRenames)
   } catch {
@@ -328,7 +356,7 @@ async function recordWorkerClear($: EngineInterface, runtime: Runtime) {
 export const register: Register = on => {
   const runtime: Runtime = {
     binary: 'herdr', root: '', path: '', cwd: '', inbox: new InboxStore('', 'herdr'),
-    agents: [], retries: 0, closed: false, opening: false, refreshing: false,
+    agents: [], retries: 0, closed: false, opening: false, refreshing: false, drawQueue: Promise.resolve(),
   }
 
   on('session.start', async ($, e, next) => {
@@ -438,6 +466,8 @@ export const register: Register = on => {
   })
 
   on('ui.close', { id: PANE.id }, (_, e, next) => {
+    runtime.readyTimer?.cancel()
+    runtime.readyTimer = undefined
     if (e.origin.kind === 'person') runtime.closed = true
     return next(e)
   })
@@ -506,8 +536,10 @@ export const register: Register = on => {
                 {inbox && inbox.sequences.length > 1 &&
                   <Box flexShrink={0}><Text>ほか{inbox.sequences.length - 1}件</Text></Box>}
                 {inbox && <Box flexShrink={0}>
-                  <Button key={inbox.key} plain label="済" onPress={async () => {
-                    if (runtime.timer) await dismiss($, runtime.inbox, inbox.pane, inbox.sequences)
+                  <Button key={inbox.key} plain label="済" dimColor={inbox.dim} onPress={async () => {
+                    if (runtime.timer) {
+                      await dismiss($, runtime.inbox, inbox.pane, inbox.sequences, () => redraw($, runtime))
+                    }
                   }} />
                 </Box>}
               </Box>

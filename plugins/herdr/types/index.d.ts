@@ -1,4 +1,9 @@
-export type StatusRow = { repo: string; name: string; text: string; inbox?: { key: string; n?: number; pane: string; sequences: number[] } }
+export type StatusRow = {
+  repo: string
+  name: string
+  text: string
+  inbox?: { key: string; n?: number; pane: string; sequences: number[]; dim: boolean }
+}
 
 export type StatusPanel = {
   asks: StatusRow[]

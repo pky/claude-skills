@@ -308,9 +308,17 @@ function acknowledged(items: Item[], text: string, now: number) {
   return selected.filter(item => now - item.at >= 10000)
 }
 
+export const DISMISS_DELAY = 2000
+
+function contains(items: Item[], item: Item) {
+  return items.some(old => item.pane === old.pane && item.seq === old.seq && item.at === old.at)
+}
+
 export class InboxStore {
   queue = Promise.resolve()
   pending: Item[] = []
+  dismissing: Item[] = []
+  failedDismissals: Item[] = []
   pendingClears = new Map<string, ClearWindow>()
   activeClears = 0
   backupPending = false
@@ -324,6 +332,15 @@ export class InboxStore {
   damaged = false
 
   constructor(readonly root: string, readonly binary: string) {}
+
+  isDismissing(item: Item) {
+    return contains(this.dismissing, item)
+  }
+
+  get dismissalWarning() {
+    this.failedDismissals = this.failedDismissals.filter(item => contains(this.items, item))
+    return this.failedDismissals.length ? '済を保存できませんでした。もう一度押してください' : ''
+  }
 }
 
 function parseInbox(text: string): Inbox | undefined {
@@ -397,9 +414,7 @@ async function change(
       const { version, inbox, text } = data
       store.items = inbox.items
       const before = JSON.stringify(inbox)
-      inbox.items = inbox.items.filter(item => !store.pending.some(old =>
-        item.pane === old.pane && item.seq === old.seq && item.at === old.at
-      ))
+      inbox.items = inbox.items.filter(item => !contains(store.pending, item))
       const pendingClears = new Map(store.pendingClears)
       if (pendingClears.size) applyPendingClears(inbox, pendingClears)
       edit(inbox)
@@ -453,16 +468,28 @@ export async function acknowledge($: EngineInterface, store: InboxStore, text: s
   return 'パネルから' + [...labels].join('、') + 'を消した。'
 }
 
-export async function dismiss($: EngineInterface, store: InboxStore, pane: string, sequences: number[]) {
+export async function dismiss(
+  $: EngineInterface, store: InboxStore, pane: string, sequences: number[], redraw: () => Promise<void>,
+) {
   const now = await $.clock.now().catch(() => undefined)
   if (now === undefined) return
-  await change($, store, inbox => {
-    const selected = inbox.items.filter(item =>
-      item.pane === pane && sequences.includes(item.seq) && now - item.at >= 2000
-    )
-    store.pending.push(...selected)
-    inbox.items = inbox.items.filter(item => !selected.includes(item))
+  const pressed = store.items.filter(item =>
+    item.pane === pane && sequences.includes(item.seq) && !store.isDismissing(item)
+  )
+  const selected = pressed.filter(item => now - item.at >= DISMISS_DELAY)
+  if (selected.length < pressed.length) {
+    $.ui.toast('出たばかりの項目です。2秒たってから押してください')
+  }
+  if (!selected.length) return
+  store.failedDismissals = store.failedDismissals.filter(item => !contains(selected, item))
+  store.dismissing.push(...selected)
+  await redraw()
+  const saved = await change($, store, inbox => {
+    inbox.items = inbox.items.filter(item => !contains(selected, item))
   })
+  store.dismissing = store.dismissing.filter(item => !contains(selected, item))
+  if (saved === false) store.failedDismissals.push(...selected)
+  await redraw()
 }
 
 export async function sentClear($: EngineInterface, store: InboxStore, target: string, start: number, end?: number) {
