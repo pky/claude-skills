@@ -40,7 +40,8 @@ type Inbox = {
 
 function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?: Inbox | string) {
   const clock = mock.clock(on, { now })
-  mock.env(on, { HERDR_ENV: '1', HOME: '/home/user', HERDR_BIN_PATH: '/bin/herdr' })
+  const env: Record<string, string> = { HERDR_ENV: '1', HOME: '/home/user', HERDR_BIN_PATH: '/bin/herdr' }
+  on('env.get', (_, e) => ({ value: env[e.name] }))
   const agents = [worker(first, 10), worker(second, 20, 'idle')]
   const screens = new Map<string, string>()
   const reads: string[] = []
@@ -206,7 +207,7 @@ function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?
   return {
     delays, drafts, turns, filesAtTurn, prompts, ends, checks, lists, renames, versions,
     agents, clock, screens, reads, files, fileReads, writes, commands, recorded,
-    failures, inbox, start, move, clear, submit, mount, draw,
+    failures, inbox, start, move, clear, submit, mount, draw, env,
   }
 }
 
@@ -1688,6 +1689,29 @@ test('削除失敗後にversionだけが変わった完了記録は再登録せ�
   expect(h.files.has(entry.path)).toBe(false)
 })
 
+test('削除に失敗した完了記録は見たで項目を消して窓口を開き直しても再登録しない', async ($, on) => {
+  const h = setup($, on)
+  h.agents.splice(1)
+  const entry = record(first, now, '完了: 図を更新', 10)
+  h.files.set(entry.path, entry.text)
+  h.failures.add('remove')
+  await h.start()
+  expect(h.inbox()?.items).toMatchObject([{ n: 1, pane: first, seq: 10 }])
+  await h.clock.advance(15000)
+  await h.submit('1 見た')
+  expect(h.inbox()).toMatchObject({ seen: { [first]: 10 }, items: [] })
+  expect(h.files.has(entry.path)).toBe(true)
+
+  // 同じ保存先で新しいInboxStoreを生成する。
+  h.env.HERDR_BIN_PATH = '/usr/bin/herdr'
+  await h.start()
+  expect(h.inbox()?.items).toEqual([])
+  h.failures.delete('remove')
+  await h.clock.advance(5000)
+  expect(h.files.has(entry.path)).toBe(false)
+  expect(h.inbox()?.items).toEqual([])
+})
+
 test('窓口を開き直しても同じペインと停止時刻の完了を重複登録しない', async ($, on) => {
   const initial = saved()
   const savedItem = { ...item(1, first, 10), stoppedAt: now - 20000 }
@@ -1945,6 +1969,21 @@ test('中断記録に保留中の停止と同じ番号が付いても元の途�
   expect(h.files.has(entry.path)).toBe(true)
   expect(h.files.has(aborted.path)).toBe(false)
   expect(await h.draw('inline')).toContain('作業中1')
+})
+
+test('窓口の起動時に同じ番号の途中停止と中断を同時に読んでも作業中を保ち60分後に警告する', async ($, on) => {
+  const h = setup($, on, saved())
+  h.agents[0] = worker(first, 11)
+  const entry = record(first, now - 3000, '作業中: Codex の完了待ち', 11)
+  const aborted = record(first, now, '', 11, true)
+  h.files.set(entry.path, entry.text)
+  h.files.set(aborted.path, aborted.text)
+  await h.start()
+  expect(await h.draw('inline')).toContain('作業中1')
+  expect(h.files.has(entry.path)).toBe(true)
+  expect(h.files.has(aborted.path)).toBe(false)
+  await h.clock.advance(3600000)
+  expect(h.inbox()?.items.slice(2)).toMatchObject([{ pane: first, seq: 11, text: '止まったまま: Codex の完了待ち' }])
 })
 
 test('一覧の古い停止が未処理でも番号の新しい記録を待ち、画面から先に登録しない', async ($, on) => {
