@@ -179,6 +179,11 @@ function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?
     filesAtTurn.push([...files.keys()])
     return { text: e.answer }
   })
+  const toasts: string[] = []
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+    return { value: undefined }
+  })
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.panes', () => ({ value: [] }))
 
@@ -210,7 +215,7 @@ function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?
   return {
     delays, drafts, turns, filesAtTurn, prompts, ends, checks, lists, renames, versions,
     agents, tabs, clock, screens, reads, files, fileReads, writes, commands, recorded,
-    failures, inbox, start, move, clear, submit, mount, draw,
+    failures, inbox, start, move, clear, submit, mount, draw, toasts,
   }
 }
 
@@ -531,7 +536,7 @@ test('同じ番号でも登録から10秒未満の項目は見たと送っても
 })
 
 async function donePanel($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], at = now - 10000, extra?: ReturnType<typeof item>) {
-  const initial = saved()
+  const initial: Inbox = saved()
   initial.items[0]!.at = at
   initial.items[1]!.text = '図を更新'
   if (extra) {
@@ -662,26 +667,29 @@ test('1行目の済を保存中に2行目も押すと両方すぐ消え、保存
   }
 })
 
-test('済のラベルは2秒未満なら薄く押しても消えず、2秒で通常表示になり押すと消える', async ($, on) => {
+test('済ボタンは2秒未満なら薄く押すとトーストが出て消えず、2秒で通常表示になり押すと消える', async ($, on) => {
   const { h, ui, initial, firstKey, draw } = await donePanel($, on, now)
+  const message = '出たばかりの項目です。2秒たってから押してください'
   try {
     await h.clock.advance(1999)
     await ui.redraw()
     const early = await ui.findAll({ type: 'Button', text: '済' })
-    const dim = await ui.findAll({ type: 'Text', text: '済' })
+    expect(early).toHaveLength(2)
+    expect(early.find(button => button.key === firstKey)?.props.dimColor).toBe(true)
     await ui.press({ key: firstKey })
     expect(h.inbox()).toEqual(initial)
+    expect(h.toasts).toEqual([message])
     expect(await draw()).toContain('あなたの番21app図を作成2app図を更新')
     await h.clock.advance(1)
     await ui.redraw()
     const ready = await ui.findAll({ type: 'Button', text: '済' })
-    const normal = await ui.findAll({ type: 'Text', text: '済' })
+    expect(ready).toHaveLength(2)
+    const button = ready.find(button => button.key === firstKey)
+    if (!button) throw new Error('2秒後に済ボタンがない')
+    expect(button.props.dimColor).not.toBe(true)
     await ui.press({ key: firstKey })
     expect(h.inbox()).toEqual({ ...initial, items: [initial.items[1]] })
-    expect(early).toHaveLength(2)
-    expect(ready).toHaveLength(2)
-    expect(normal.some(label => label.props.dimColor === true)).toBe(false)
-    expect(dim.some(label => label.props.dimColor === true)).toBe(true)
+    expect(h.toasts).toEqual([message])
     const panel = await draw()
     expect(panel).toContain('あなたの番12app図を更新')
     expect(panel).not.toContain('図を作成')
