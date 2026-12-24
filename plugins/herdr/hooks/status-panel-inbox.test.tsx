@@ -539,6 +539,21 @@ test('タブ名と別のリポジトリ名が重なるときは番号でだけ�
   expect(byNumber.join('')).toContain('1番 repo-b')
 })
 
+test('末尾に空白のあるタブ名が別のリポジトリ名と重なるときは見たで消さない', async ($, on) => {
+  const initial = {
+    ...saved(),
+    items: [
+      { ...item(1, first, 10), repo: 'repo-a', tab: { id: 't1', label: 'repo-b ' } },
+      { ...item(2, second, 20), repo: 'repo-b' },
+    ],
+  }
+  const h = setup($, on, initial)
+  await h.start()
+  const context = await h.submit('repo-b 見た')
+  expect(h.inbox()?.items).toEqual(initial.items)
+  expect(context.join('')).toContain('パネルからは何も消していない')
+})
+
 test('存在しない番号や修正依頼では消さず、見たいと未確認の文には説明を付けない', async ($, on) => {
   const h = setup($, on, saved())
   await h.start()
@@ -683,6 +698,35 @@ test('未保存の完了に済を押すと2行と警告が残り、次の更新�
   }
 })
 
+test('未保存の2行に1 見たを送って更新前に1行目の済を押すと2行と警告が残る', async ($, on) => {
+  const h = setup($, on)
+  h.agents[1] = worker(second, 20)
+  h.screens.set(first, '⏺ 図を作成')
+  h.screens.set(second, '⏺ 図を更新')
+  h.failures.add(inboxPath)
+  await h.start()
+  const rows = 'あなたの番21app図を作成2app図を更新'
+  expect(await h.draw()).toContain(rows)
+  expect(h.inbox()).toBeUndefined()
+  h.failures.delete(inboxPath)
+  await h.clock.advance(2000)
+  const ui = await h.mount()
+  try {
+    const buttons = await ui.findAll({ type: 'Button', text: '済' })
+    expect(buttons).toHaveLength(2)
+    const firstKey = buttons[0]?.key
+    if (!firstKey) throw new Error('1行目の済ボタンがない')
+    await h.submit('1 見た')
+    await ui.press({ key: firstKey })
+    await ui.redraw()
+    const panel = (await ui.findAll({ type: 'Text' })).map(row => row.text).join('').replace(/\s+/g, '')
+    expect(panel).toContain(rows)
+    expect(panel).toContain('済を保存できませんでした。もう一度押してください')
+  } finally {
+    await ui.unmount()
+  }
+})
+
 test('済を押す前に始まった更新の途中でも完了後でも消した行は戻らない', async ($, on) => {
   const { h, ui, initial, firstKey, draw } = await donePanel($, on)
   try {
@@ -753,6 +797,35 @@ test('済の連打では次の行を残し、最後の押下から400ミリ秒�
     await ui.press({ key: secondKey })
     expect(h.inbox()).toEqual(remaining)
     await h.clock.advance(200)
+    await ui.press({ key: secondKey })
+    expect(h.inbox()).toEqual(remaining)
+    await h.clock.advance(400)
+    await ui.press({ key: secondKey })
+    expect(h.inbox()).toEqual({ ...initial, items: [] })
+  } finally {
+    await ui.unmount()
+  }
+})
+
+test('済の連打でトーストが出た押下から400ミリ秒未満なら2行目を残す', async ($, on) => {
+  const initial = saved()
+  initial.items[1]!.at = now - 1600
+  const h = setup($, on, initial)
+  await h.start()
+  const ui = await h.mount()
+  try {
+    const buttons = await ui.findAll({ type: 'Button', text: '済' })
+    const firstKey = buttons[0]?.key
+    const secondKey = buttons[1]?.key
+    if (!firstKey || !secondKey) throw new Error('2行分の済ボタンがない')
+    await ui.press({ key: firstKey })
+    const remaining = { ...initial, items: [initial.items[1]] }
+    expect(h.inbox()).toEqual(remaining)
+    await h.clock.advance(300)
+    await ui.press({ key: secondKey })
+    expect(h.toasts).toEqual(['出たばかりの項目です。2秒たってから押してください'])
+    expect(h.inbox()).toEqual(remaining)
+    await h.clock.advance(150)
     await ui.press({ key: secondKey })
     expect(h.inbox()).toEqual(remaining)
     await h.clock.advance(400)
