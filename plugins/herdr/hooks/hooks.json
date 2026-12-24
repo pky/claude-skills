@@ -1,5 +1,5 @@
 {
-  "description": "Herdr の中で chief-of-staff と名乗る窓口が動いているとき、ほかの Claude が止まったら、止まったペインの ID を Herdr の通知で利用者に知らせる",
+  "description": "Herdr の中で chief-of-staff と名乗る窓口が動いているとき、ほかの Claude が完了したか返事待ちになったら、そのペインの ID と、完了か返事待ちかを窓口に送る",
   "hooks": {
     "Stop": [
       {
@@ -8,7 +8,22 @@
             "type": "command",
             "command": "python3",
             "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/notify-chief.py"],
-            "timeout": 15
+            "async": true,
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/notify-chief.py"],
+            "async": true,
+            "timeout": 30
           }
         ]
       }
