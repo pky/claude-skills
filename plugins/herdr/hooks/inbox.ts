@@ -559,8 +559,10 @@ export async function refresh($: EngineInterface, store: InboxStore, agents: Age
   const latest = new Map<string, Finished>()
   for (const file of finished) {
     const previous = store.stopped.get(file.pane)
+    const prior = latest.get(file.pane)
     // 中断記録に保留中の停止番号が付いても、その停止の記録を優先する。
-    if (file.aborted && previous?.path && previous.seq === file.seq && latest.get(file.pane)?.path === previous.path) continue
+    if (file.aborted && prior && !prior.aborted && file.seq !== undefined && prior.seq === file.seq &&
+        ((previous?.path === prior.path && previous.seq === file.seq) || parseAnswer(prior.answer, false).paused)) continue
     latest.set(file.pane, file)
   }
   const observedAt = await $.clock.now()
@@ -607,7 +609,10 @@ export async function refresh($: EngineInterface, store: InboxStore, agents: Age
         continue
       }
       const answer = parseAnswer(file.answer, false)
-      const duplicate = inbox.items.some(item => item.pane === pane && item.stoppedAt === at)
+      // 同じ番号でも、登録後に作成された記録は別の完了として残す。
+      const seen = file.seq !== undefined && file.seq === inbox.seen[pane] &&
+        !inbox.items.some(item => item.pane === pane && item.seq === file.seq && item.at < at)
+      const duplicate = seen || inbox.items.some(item => item.pane === pane && item.stoppedAt === at)
       if (duplicate || (answer.reply && at <= (replied.get(pane) ?? -Infinity))) {
         if (current) inbox.seen[pane] = worker.completion_seq!
         consumed.push(file)
