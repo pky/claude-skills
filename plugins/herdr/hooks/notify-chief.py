@@ -44,5 +44,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception:
-        # herdr の異常があってもワーカーの停止は妨げない。取りこぼしは、利用者が窓口に状態を聞いたときに拾う。
+        # herdr の異常があってもワーカーの停止は妨げない。取りこぼしは、窓口の待機（herdr agent wait）が拾う。
         pass
