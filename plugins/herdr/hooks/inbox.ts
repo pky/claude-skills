@@ -609,10 +609,7 @@ export async function refresh($: EngineInterface, store: InboxStore, agents: Age
         continue
       }
       const answer = parseAnswer(file.answer, false)
-      // 同じ番号でも、登録後に作成された記録は別の完了として残す。
-      const seen = file.seq !== undefined && file.seq === inbox.seen[pane] &&
-        !inbox.items.some(item => item.pane === pane && item.seq === file.seq && item.at < at)
-      const duplicate = seen || inbox.items.some(item => item.pane === pane && item.stoppedAt === at)
+      const duplicate = inbox.items.some(item => item.pane === pane && item.stoppedAt === at)
       if (duplicate || (answer.reply && at <= (replied.get(pane) ?? -Infinity))) {
         if (current) inbox.seen[pane] = worker.completion_seq!
         consumed.push(file)

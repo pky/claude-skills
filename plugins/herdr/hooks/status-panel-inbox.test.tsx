@@ -40,8 +40,7 @@ type Inbox = {
 
 function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?: Inbox | string) {
   const clock = mock.clock(on, { now })
-  const env: Record<string, string> = { HERDR_ENV: '1', HOME: '/home/user', HERDR_BIN_PATH: '/bin/herdr' }
-  on('env.get', (_, e) => ({ value: env[e.name] }))
+  mock.env(on, { HERDR_ENV: '1', HOME: '/home/user', HERDR_BIN_PATH: '/bin/herdr' })
   const agents = [worker(first, 10), worker(second, 20, 'idle')]
   const screens = new Map<string, string>()
   const reads: string[] = []
@@ -207,7 +206,7 @@ function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?
   return {
     delays, drafts, turns, filesAtTurn, prompts, ends, checks, lists, renames, versions,
     agents, clock, screens, reads, files, fileReads, writes, commands, recorded,
-    failures, inbox, start, move, clear, submit, mount, draw, env,
+    failures, inbox, start, move, clear, submit, mount, draw,
   }
 }
 
@@ -1687,29 +1686,6 @@ test('削除失敗後にversionだけが変わった完了記録は再登録せ�
   await h.clock.advance(5000)
   expect(h.inbox()?.items).toHaveLength(1)
   expect(h.files.has(entry.path)).toBe(false)
-})
-
-test('削除に失敗した完了記録は見たで項目を消して窓口を開き直しても再登録しない', async ($, on) => {
-  const h = setup($, on)
-  h.agents.splice(1)
-  const entry = record(first, now, '完了: 図を更新', 10)
-  h.files.set(entry.path, entry.text)
-  h.failures.add('remove')
-  await h.start()
-  expect(h.inbox()?.items).toMatchObject([{ n: 1, pane: first, seq: 10 }])
-  await h.clock.advance(15000)
-  await h.submit('1 見た')
-  expect(h.inbox()).toMatchObject({ seen: { [first]: 10 }, items: [] })
-  expect(h.files.has(entry.path)).toBe(true)
-
-  // 同じ保存先で新しいInboxStoreを生成する。
-  h.env.HERDR_BIN_PATH = '/usr/bin/herdr'
-  await h.start()
-  expect(h.inbox()?.items).toEqual([])
-  h.failures.delete('remove')
-  await h.clock.advance(5000)
-  expect(h.files.has(entry.path)).toBe(false)
-  expect(h.inbox()?.items).toEqual([])
 })
 
 test('窓口を開き直しても同じペインと停止時刻の完了を重複登録しない', async ($, on) => {
