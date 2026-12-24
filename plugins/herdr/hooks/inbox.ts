@@ -301,7 +301,7 @@ function applyClears(inbox: Inbox, files: FileRecord[], now: number) {
 const noChange = 'パネルからは何も消していない。消すときは「1 見た」のように番号で送ると利用者に伝える'
 
 function normalizeName(name: string) {
-  return name.normalize('NFKC').toLowerCase()
+  return name.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
 function acknowledged(items: Item[], text: string, now: number) {
@@ -361,6 +361,10 @@ export class InboxStore {
   get dismissalWarning() {
     this.failedDismissals = this.failedDismissals.filter(item => contains(this.items, item))
     return this.failedDismissals.length ? '済を保存できませんでした。もう一度押してください' : ''
+  }
+
+  restoreUnsaved() {
+    this.items = [...this.items, ...this.unsavedAdditions.filter(item => !contains(this.items, item))]
   }
 }
 
@@ -494,15 +498,15 @@ export async function dismiss(
 ) {
   const now = await $.clock.now().catch(() => undefined)
   if (now === undefined) return
+  store.restoreUnsaved()
   const pressed = store.items.filter(item => item.pane === pane && sequences.includes(item.seq))
   const ready = pressed.filter(item => now - item.at >= DISMISS_DELAY)
   if (ready.length < pressed.length) {
     $.ui.toast('出たばかりの項目です。2秒たってから押してください')
   }
-  if (!ready.length) return
-  const elapsed = now - store.lastDismissAt
-  store.lastDismissAt = now
-  if (elapsed < 400) return
+  const repeated = now - store.lastDismissAt < 400
+  if (repeated || ready.length) store.lastDismissAt = now
+  if (repeated) return
   const selected = ready.filter(item => !store.isDismissing(item))
   if (!selected.length) return
   store.failedDismissals = store.failedDismissals.filter(item => !contains(selected, item))
@@ -512,9 +516,7 @@ export async function dismiss(
     inbox.items = inbox.items.filter(item => !contains(selected, item))
   })
   store.dismissing = store.dismissing.filter(item => !contains(selected, item))
-  for (const item of store.unsavedAdditions) {
-    if (!contains(store.items, item)) store.items.push(item)
-  }
+  store.restoreUnsaved()
   store.failedDismissals.push(...selected.filter(item => saved === false || contains(store.unsavedAdditions, item)))
   await redraw()
 }
