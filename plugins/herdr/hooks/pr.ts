@@ -1,0 +1,404 @@
+import type { BuiltinToolResults, EngineInterface } from 'claude-code'
+import { isRecord, recordPath } from './inbox'
+import type { Agent } from './inbox'
+
+export type Work = {
+  repo: string
+  branch?: string
+  number?: number
+  at: number
+  askedAt?: number
+  mentions?: number[]
+}
+
+type RecordFile = Work & { pane: string; session: string }
+type Operation = BuiltinToolResults['Bash']['gitOperation']
+const repoPattern = /^[\w.-]+\/[\w.-]+$/
+const lifetime = 14 * 86400000
+
+function positive(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function validWork(value: unknown): value is Work {
+  return isRecord(value) && typeof value.repo === 'string' && repoPattern.test(value.repo) &&
+    Number.isSafeInteger(value.at) && (value.askedAt === undefined || Number.isSafeInteger(value.askedAt)) &&
+    (value.mentions === undefined || (Array.isArray(value.mentions) && value.mentions.every(Number.isSafeInteger))) &&
+    (value.branch === undefined || (typeof value.branch === 'string' && !!value.branch)) &&
+    (value.number === undefined || positive(value.number)) && (value.branch !== undefined || value.number !== undefined)
+}
+
+function validRecord(value: unknown): value is RecordFile {
+  return isRecord(value) && typeof value.pane === 'string' && !!value.pane && !value.pane.includes('/') &&
+    typeof value.session === 'string' && !!value.session && validWork(value)
+}
+
+function readyName(repo: string, number: number) {
+  return 'ready-' + repo.replace('/', '_') + '-' + number
+}
+
+function prId(repo: string, number: number) {
+  return repo.toLowerCase() + '#' + number
+}
+
+async function git($: EngineInterface, cwd: string, ...args: string[]) {
+  const result = await $.process.run(['git', ...args], { cwd, timeoutMs: 5000 })
+  if (result.exitCode === 0 && !result.isStdoutTruncated) return result.stdout.trim()
+}
+
+async function origin($: EngineInterface, cwd: string) {
+  const url = await git($, cwd, 'config', '--get', 'remote.origin.url')
+  return url?.match(/^(?:https:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/(?:git@)?github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/i)?.[1]
+}
+
+function creation(command: string) {
+  const args = command.trim().split(/\s+/).map(arg => arg.replace(/^(['"])(.*)\1$/, '$2'))
+  const binary = args[0]?.split('/').pop()
+  const index = binary === 'wt-create' ? 0 : binary === 'wt' && args[1] === 'switch'
+    ? args.findIndex(arg => arg === '--create' || arg === '-c') : -1
+  if (index < 0) return
+  const branch = args.slice(index + 1).find(arg => !arg.startsWith('-'))?.split(/[;&|]/)[0]
+  if (branch) return { branch, scratch: args.includes('--scratch') }
+}
+
+export class PrWriter {
+  queue = Promise.resolve()
+  scratch = new Set<string>()
+}
+
+function enqueue($: EngineInterface, writer: PrWriter, root: string, write: (session: string, at: number) => Promise<void>) {
+  const event = Promise.all([$.session.id(), $.clock.now()]).catch(() => undefined)
+  writer.queue = writer.queue.then(async () => {
+    const info = await event
+    if (info && await $.fs.exists(root)) await write(...info)
+  }).catch(() => {})
+  return writer.queue
+}
+
+async function readRecord($: EngineInterface, path: string) {
+  if (!await $.fs.exists(path)) return { version: 0 }
+  const { version } = await $.fs.stat(path)
+  const text = await $.fs.read(path)
+  try {
+    const data = JSON.parse(text)
+    return { version, record: validRecord(data) ? data : undefined }
+  } catch {
+    return { version }
+  }
+}
+
+async function writeReady($: EngineInterface, root: string, repo: string, number: number, at: number) {
+  const path = recordPath(root, 'prs', readyName(repo, number))
+  const text = JSON.stringify({ repo, number, at })
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { version } = await readRecord($, path)
+    if (version === undefined || (await $.fs.write(path, text, { ifVersion: version })).isSet) return
+  }
+}
+
+export function reset($: EngineInterface, writer: PrWriter, root: string, pane: string, clear = false) {
+  writer.scratch.clear()
+  return enqueue($, writer, root, async session => {
+    const path = recordPath(root, 'prs', pane)
+    const { record, version } = await readRecord($, path)
+    if (version !== undefined && record && (clear || record.session !== session)) {
+      await $.fs.remove(path, { ifVersion: version })
+    }
+  })
+}
+
+export function prompt(
+  $: EngineInterface, writer: PrWriter, root: string, worker: Promise<{ pane: string } | undefined>, text: string,
+) {
+  if (Array.from(text).length <= 40 && /PR|マージ|merge|レビュー|指摘/i.test(text)) return
+  enqueue($, writer, root, async (session, askedAt) => {
+    const current = await worker
+    if (!current) return
+    const path = recordPath(root, 'prs', current.pane)
+    const { record, version } = await readRecord($, path)
+    if (record?.session !== session || version === undefined) return
+    const mentions = [...text.matchAll(/#(\d+)/g)].map(match => Number(match[1])).filter(Number.isSafeInteger)
+    await $.fs.write(path, JSON.stringify({ ...record, askedAt, mentions }), { ifVersion: version })
+  })
+}
+
+export function bash(
+  $: EngineInterface, writer: PrWriter, root: string, actor: () => Promise<{ pane: string; worker?: Agent } | undefined>,
+  command: string, operation: Operation,
+) {
+  const ready = command.includes('agent prompt') && command.match(/PR #(\d+) is ready to merge/)
+  const created = creation(command)
+  const pr = operation?.pr
+  const url = pr?.action === 'created'
+    ? pr.url?.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/) : undefined
+  const branch = created?.branch ?? operation?.push?.branch ?? operation?.commit?.branch
+  if (created?.scratch) {
+    writer.scratch.add(created.branch)
+    return
+  }
+  if (created) writer.scratch.delete(created.branch)
+  if (branch && writer.scratch.has(branch)) return
+  if (!ready && !url && !branch) return
+  if (!created && !url && !ready && branch && ['main', 'master', 'develop', 'detached', 'HEAD'].includes(branch)) return
+  // 次の Bash が cd する前に作業ディレクトリを取得する。
+  const cwd = $.session.cwd().catch(() => undefined)
+  const currentAgent = actor().catch(() => undefined)
+  enqueue($, writer, root, async (session, at) => {
+    const directory = await cwd
+    const currentPane = await currentAgent
+    if (!directory || !currentPane || currentPane.worker?.name === 'chief-of-staff') return
+    const { pane, worker } = currentPane
+    if (worker?.name?.startsWith('babysit-')) {
+      if (!ready) return
+      const repo = await origin($, directory)
+      const number = Number(ready[1])
+      if (repo && positive(number)) await writeReady($, root, repo, number, at)
+      return
+    }
+    if (!branch && !url) return
+    const repo = url?.[1] ?? await origin($, directory)
+    if (!repo) return
+    const path = recordPath(root, 'prs', pane)
+    const { record, version } = await readRecord($, path)
+    if (version === undefined) return
+    const previous = record?.session === session && record.repo === repo ? record : undefined
+    let number: number | undefined
+    let current = branch
+    if (url) {
+      number = Number(url[2])
+      if (!positive(number)) return
+      current = branch ?? previous?.branch ?? (await git($, directory, 'branch', '--show-current') || undefined)
+    } else {
+      if (!branch) return
+      if (previous?.branch === branch) number = previous.number
+    }
+    await $.fs.write(path, JSON.stringify({ pane, session, at, repo, branch: current, number }), { ifVersion: version })
+  })
+}
+
+export async function readPrs($: EngineInterface, root: string) {
+  const works = new Map<string, Work>()
+  const ready = new Map<string, number>()
+  const directory = root + '/prs'
+  const now = await $.clock.now()
+  if (await $.fs.exists(directory)) {
+    for (const file of await $.fs.list(directory)) {
+      if (file.kind !== 'file' || !file.name.endsWith('.json')) continue
+      const path = directory + '/' + file.name
+      try {
+        const { version } = await $.fs.stat(path)
+        const data = JSON.parse(await $.fs.read(path))
+        if (!validWork(data)) continue
+        const worker = validRecord(data) ? data : undefined
+        if (!worker && (!data.number || data.branch !== undefined || data.askedAt !== undefined ||
+            data.mentions !== undefined || 'pane' in data || 'session' in data)) continue
+        const name = worker ? worker.pane : readyName(data.repo, data.number!)
+        if (path !== recordPath(root, 'prs', name)) continue
+        if (now - data.at > lifetime) {
+          if (version !== undefined) await $.fs.remove(path, { ifVersion: version })
+        } else if (worker) works.set(worker.pane, worker)
+        else ready.set(prId(data.repo, data.number!), data.at)
+      } catch {
+        // 更新中のファイルは次の更新で読み直す。
+      }
+    }
+  }
+  return { works, ready }
+}
+
+type Pull = {
+  number: number
+  state: string
+  isDraft: boolean
+  createdAt: string
+  mergedAt?: string
+  closedAt?: string
+  mergeable?: string
+  headRepositoryOwner?: { login: string }
+  author?: { login: string }
+  commits?: { nodes: { commit: { committedDate: string; statusCheckRollup?: { state: string } } }[] }
+  reviews?: { nodes: { submittedAt: string }[] }
+  reviewThreads?: { nodes: {
+    isResolved: boolean
+    comments: { nodes: { createdAt: string; author?: { login: string } }[] }
+  }[] }
+}
+
+type Repository = {
+  isFork: boolean
+  byNumber?: Pull | null
+  byBranch?: { nodes: Pull[] }
+}
+type Result = { at: number; repo: Repository }
+type Records = Awaited<ReturnType<typeof readPrs>>
+
+const fields = `number state isDraft createdAt mergedAt closedAt mergeable
+  headRepositoryOwner { login } author { login }
+  commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
+  reviews(last: 20, states: [CHANGES_REQUESTED]) { nodes { submittedAt } }
+  reviewThreads(last: 100) { nodes { isResolved comments(last: 1) { nodes { createdAt author { login } } } } }`
+
+function target(work: Work) {
+  return JSON.stringify([work.repo, work.branch, work.number])
+}
+
+function query(works: Work[]) {
+  const repositories = works.map(({ repo, branch, number }, i) => {
+    const [owner, name] = repo.split('/').map(value => JSON.stringify(value))
+    const byNumber = number ? `byNumber: pullRequest(number: ${number}) { ${fields} }` : ''
+    const byBranch = branch ? `byBranch: pullRequests(headRefName: ${JSON.stringify(branch)}, first: 5,
+      orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ${fields} } }` : ''
+    return `r${i}: repository(owner: ${owner}, name: ${name}) { isFork ${byNumber} ${byBranch} }`
+  })
+  return 'query { ' + repositories.join('\n') + ' }'
+}
+
+function select(work: Work, repo?: Repository) {
+  if (!repo) return
+  const owner = work.repo.split('/')[0]!.toLowerCase()
+  const candidates = (repo.byBranch?.nodes ?? []).filter(pr =>
+    typeof pr?.headRepositoryOwner?.login === 'string' && pr.headRepositoryOwner.login.toLowerCase() === owner)
+  if (repo.byNumber) candidates.push(repo.byNumber)
+  return candidates.filter(pr => positive(pr.number) &&
+    !(pr.mergedAt && Date.parse(pr.mergedAt) < work.at) &&
+    !(pr.closedAt && Date.parse(pr.closedAt) < work.at))
+    .sort((a, b) => b.number - a.number)[0]
+}
+
+function createdTime(created: number, now: number) {
+  const date = new Date(created)
+  const today = date.toDateString() === new Date(now).toDateString()
+  const day = today ? '' : `${date.getMonth() + 1}/${date.getDate()} `
+  return day + date.getHours() + ':' + String(date.getMinutes()).padStart(2, '0')
+}
+
+function watching(agent: Agent, repo: string, number: number) {
+  const name = repo.split('/')[1]!.toLowerCase().replace(/[^a-z0-9_-]/g, '-')
+  const expected = `babysit-${name}-${number}`
+  return agent.name === expected || (!!agent.name && agent.name.length >= 28 && expected.startsWith(agent.name))
+}
+
+function stage(
+  work: Work, pr: Pull | undefined, result: Result | undefined, ready: Map<string, number>, watched: Set<string>, now: number,
+) {
+  const number = pr?.number ?? work.number
+  const fresh = result && now - result.at <= 300000
+  if (!number) {
+    if (fresh && !result.repo.isFork) return { text: 'PR まだ', id: undefined, unrelated: false }
+    return
+  }
+  const id = prId(work.repo, number)
+  const label = 'PR #' + number
+  const created = Date.parse(pr?.createdAt ?? '')
+  // PR を出したあとに、PR に触れない別の依頼が来た。
+  const unrelated = work.askedAt !== undefined && work.at < work.askedAt && !(created >= work.askedAt) &&
+    !work.mentions?.includes(number)
+  const show = (suffix = '') => ({ id, text: label + suffix, unrelated })
+  if (!pr) return show()
+  if (pr.state === 'MERGED') return show(' マージ済み')
+  if (!fresh || pr.state === 'CLOSED' || pr.isDraft || !Number.isFinite(created)) return show()
+
+  const commit = pr.commits?.nodes?.[0]?.commit
+  const committed = Date.parse(commit?.committedDate ?? '')
+  const comments = (pr.reviewThreads?.nodes ?? []).flatMap(thread => {
+    const last = thread?.comments?.nodes?.[0]
+    if (thread?.isResolved || !last?.author || last.author.login === pr.author?.login) return []
+    return [Date.parse(last.createdAt)]
+  })
+  const changes = (pr.reviews?.nodes ?? []).map(review => Date.parse(review?.submittedAt))
+  const pending = [...comments, ...changes].filter(at => at > committed)
+  const readyAt = ready.get(id)
+  if (readyAt !== undefined && readyAt > committed) {
+    const ci = commit?.statusCheckRollup?.state
+    if (pr.mergeable === 'CONFLICTING' || ci === 'FAILURE' || ci === 'ERROR' ||
+        pending.some(at => at > readyAt)) return show()
+    return show(' マージできる')
+  }
+  const time = `（${createdTime(created, now)} に作成）`
+  if (watched.has(id)) {
+    return show(pending.length ? ' 指摘を修正中' : ' レビュー中' + time)
+  }
+  return show(time)
+}
+
+export class PrPanel {
+  records: Records = { works: new Map(), ready: new Map() }
+  cache = new Map<string, Result>()
+  last = new Map<string, number>()
+  lastAt = -Infinity
+  running = false
+}
+
+function activeWorks(panel: PrPanel, items: { work?: Work }[], now: number) {
+  return [...panel.records.works.values(), ...items.map(item => item.work)]
+    .filter((work): work is Work => validWork(work) && now - work.at <= lifetime)
+}
+
+export async function updatePanel(
+  $: EngineInterface, panel: PrPanel, items: { work?: Work }[], closed: () => boolean, redraw: () => Promise<void>,
+) {
+  if (panel.running || closed()) return
+  panel.running = true
+  try {
+    const now = await $.clock.now()
+    if (closed() || now - panel.lastAt < 10000) return
+    const targets = new Map<string, Work>()
+    for (const work of activeWorks(panel, items, now)) {
+      const id = target(work)
+      if (select(work, panel.cache.get(id)?.repo)?.state === 'MERGED') continue
+      if (work.at > (targets.get(id)?.at ?? -Infinity)) targets.set(id, work)
+    }
+    const works = [...targets.values()]
+    if (!works.length || (now - panel.lastAt < 60000 &&
+        !works.some(work => work.at > (panel.last.get(target(work)) ?? -Infinity)))) return
+    panel.lastAt = now
+    panel.last = new Map(works.map(work => [target(work), work.at]))
+    try {
+      const result = await $.process.run(['gh', 'api', 'graphql', '-f', 'query=' + query(works)], { timeoutMs: 15000 })
+      if (result.isStdoutTruncated) throw new Error()
+      const { data, errors } = JSON.parse(result.stdout)
+      if (result.exitCode !== 0 && !errors?.length) throw new Error()
+      const failed = new Set(errors?.map((error: { path?: string[] }) => error.path?.[0]))
+      const at = await $.clock.now()
+      works.forEach((work, i) => {
+        const alias = 'r' + i
+        const repo = failed.has(alias) ? undefined : data?.[alias]
+        if (repo && typeof repo.isFork === 'boolean' && (!work.branch || Array.isArray(repo.byBranch?.nodes)) &&
+            (!work.number || repo.byNumber === null || positive(repo.byNumber?.number))) {
+          panel.cache.set(target(work), { at, repo })
+        }
+      })
+    } catch {
+      // 前の結果は、古くなるまで表示に使う。
+    }
+    await redraw()
+  } finally {
+    panel.running = false
+  }
+}
+
+export function stages(
+  panel: PrPanel, items: { work?: Work }[], agents: Agent[], now: number,
+) {
+  const works = activeWorks(panel, items, now).map(work => {
+    const result = panel.cache.get(target(work))
+    const pr = select(work, result?.repo)
+    return { work, result, pr }
+  })
+  const matches = new Map<Agent, string>()
+  for (const agent of agents) {
+    if (!agent.name?.startsWith('babysit-')) continue
+    const ids = new Set<string>()
+    for (const { work, pr } of works) {
+      const number = pr?.number ?? work.number
+      if (number && watching(agent, work.repo, number)) ids.add(prId(work.repo, number))
+    }
+    // 同名のリポジトリや省略された名前で複数のPRに一致したら、見張り役の行を残す。
+    if (ids.size === 1) matches.set(agent, [...ids][0]!)
+  }
+  const watched = new Set(matches.values())
+  const byWork = new Map(works.map(({ work, pr, result }) => [
+    work, stage(work, pr, result, panel.records.ready, watched, now),
+  ]))
+  return { matches, byWork }
+}

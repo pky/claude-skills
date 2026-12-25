@@ -5,6 +5,8 @@ import {
   refresh as refreshInbox, repoName, rowKey, sentClear,
 } from './inbox'
 import type { Agent, Entries } from './inbox'
+import { PrPanel, PrWriter, readPrs, updatePanel, stages, reset, prompt, bash } from './pr'
+import type { Work } from './pr'
 import type { StatusPanel, StatusRow } from '../types'
 
 const CHIEF = 'chief-of-staff'
@@ -76,12 +78,20 @@ type PanelData = {
   warning: string
 }
 
-function classify({ agents, current, entries, tabs, warning }: PanelData, inbox: InboxStore, now: number) {
+function classify({ agents, current, entries, tabs, warning }: PanelData, inbox: InboxStore, prs: PrPanel, now: number) {
   const asks: StatusRow[] = []
   const done: StatusRow[] = []
   const working: StatusRow[] = []
-  const reviews: StatusRow[] = []
+  const watchers: Agent[] = []
   const idle: { repo: string; name: string }[] = []
+  const { matches, byWork } = stages(prs, [...inbox.items, ...inbox.unsaved], agents, now)
+  const visible = new Set<string>()
+  const stage = (work?: Work) => {
+    const result = work && byWork.get(work)
+    if (!result || result.unrelated) return
+    if (result.id) visible.add(result.id)
+    return result.text
+  }
   for (const a of agents) {
     if (a.agent !== 'claude' || a.pane_id === current) continue
     const { task, ask, seq } = entries[a.pane_id] ?? {}
@@ -91,12 +101,12 @@ function classify({ agents, current, entries, tabs, warning }: PanelData, inbox:
 
     if (a.name?.startsWith('babysit-')) {
       if (blocked) asks.push({ repo, name, text: '権限の確認に答える' })
-      else reviews.push({ repo, name, text: '#' + (a.name.match(/\d+$/)?.[0] ?? '') })
+      else watchers.push(a)
     } else if (blocked) {
       const text = seq !== undefined && seq === a.state_change_seq && ask
-      asks.push({ repo, name, text: text || '確認か質問に答える' })
+      asks.push({ repo, name, text: text || '確認か質問に答える', pr: stage(prs.records.works.get(a.pane_id)) })
     } else if (a.agent_status === 'working' || inbox.paused.has(a.pane_id)) {
-      working.push({ repo, name, text: task || a.terminal_title_stripped || '' })
+      working.push({ repo, name, text: task || a.terminal_title_stripped || '', pr: stage(prs.records.works.get(a.pane_id)) })
     } else {
       idle.push({ repo, name })
     }
@@ -104,9 +114,9 @@ function classify({ agents, current, entries, tabs, warning }: PanelData, inbox:
 
   for (const item of inbox.unsaved) {
     const section = item.done ? done : asks
-    section.push({ repo: item.repo, name: itemName(item), text: itemText(item, entries) })
+    section.push({ repo: item.repo, name: itemName(item), text: itemText(item, entries), pr: stage(item.work) })
   }
-  const rows = new Map<string, { row: StatusRow; done?: boolean; readyAt: number }>()
+  const rows = new Map<string, { row: StatusRow; work?: Work; done?: boolean; readyAt: number }>()
   for (const item of inbox.items) {
     if (inbox.isDismissing(item)) continue
     const key = rowKey(item.pane, item.done)
@@ -118,13 +128,24 @@ function classify({ agents, current, entries, tabs, warning }: PanelData, inbox:
       repo: item.repo, name: itemName(item), text: itemText(item, entries),
       inbox: { key, n: item.n, pane: item.pane, sequences, dim: readyAt > now },
     }
-    rows.set(key, { row, done: item.done, readyAt })
+    rows.set(key, { row, work: item.work, done: item.done, readyAt })
   }
   let nextReady = Infinity
   for (const group of rows.values()) {
     if (group.readyAt > now) nextReady = Math.min(nextReady, group.readyAt)
     const section = group.done ? done : asks
+    group.row.pr = stage(group.work)
     section.push(group.row)
+  }
+  const reviews: StatusRow[] = []
+  for (const agent of watchers) {
+    const id = matches.get(agent)
+    if (id && visible.has(id)) continue
+    const repo = repoName(agent, entries)
+    const name = tabs.get(agent.tab_id) ?? repo
+    const known = id && [...byWork.values()].find(result => result?.id === id)
+    const text = known ? known.text.slice(3) : '#' + (agent.name?.match(/\d+$/)?.[0] ?? '')
+    reviews.push({ repo, name, text })
   }
   const busy = new Set([...asks, ...done, ...working, ...reviews].map(row => row.repo))
   const idleNames = new Set(idle.filter(row => !busy.has(row.repo)).map(row => row.name))
@@ -143,7 +164,7 @@ function redraw($: EngineInterface, runtime: Runtime) {
     const previous = await read($, status)
     const now = await $.clock.now()
     if (!runtime.timer || !runtime.panelData) return
-    const { panel, nextReady } = classify(runtime.panelData, runtime.inbox, now)
+    const { panel, nextReady } = classify(runtime.panelData, runtime.inbox, runtime.prs, now)
     runtime.readyTimer?.cancel()
     runtime.readyTimer = undefined
     if (!runtime.closed && nextReady < Infinity) {
@@ -163,6 +184,8 @@ type Runtime = {
   root: string
   cwd: string
   inbox: InboxStore
+  prs: PrPanel
+  writer: PrWriter
   agents: Agent[]
   panelData?: PanelData
   drawQueue: Promise<void>
@@ -280,8 +303,16 @@ async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
       runtime.timer ??= $.clock.every(5000, () => refresh($, runtime))
       const inbox = runtime.inbox
       const tabs = await readTabs($, runtime.binary)
-      await refreshInbox($, inbox, agents, workers, entries, tabs)
+      const records = await readPrs($, runtime.root).catch(() => ({ works: new Map(), ready: new Map() }))
+      await refreshInbox($, inbox, agents, workers, entries, tabs, records.works)
+      const panes = new Set(agents.map(agent => agent.pane_id))
+      for (const pane of records.works.keys()) {
+        if (!panes.has(pane)) records.works.delete(pane)
+      }
+      runtime.prs.records = records
       runtime.panelData = { agents, current, entries, tabs, warning }
+      void updatePanel($, runtime.prs, [...inbox.items, ...inbox.unsaved], () => runtime.closed || !runtime.timer,
+        () => redraw($, runtime)).catch(() => {})
       await redraw($, runtime)
       if (shouldOpen) await open($, runtime, false)
     } while (runtime.pendingRenames)
@@ -292,16 +323,21 @@ async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
   }
 }
 
-async function currentWorker($: EngineInterface, runtime: Runtime) {
+async function currentAgent($: EngineInterface, runtime: Runtime) {
   if (await $.session.surface() === null || !await $.fs.exists(runtime.root)) return
   const [pane, agents] = await Promise.all([
     currentPane($, runtime.binary, 500).catch(() => runtime.paneId),
     readAgents($, runtime.binary, 500).catch(() => runtime.agents),
   ])
   if (!pane) return
-  const worker = agents.find(a => a.pane_id === pane)
+  return { pane, worker: agents.find(a => a.pane_id === pane) }
+}
+
+async function currentWorker($: EngineInterface, runtime: Runtime) {
+  const current = await currentAgent($, runtime)
+  const worker = current?.worker
   if (worker?.name === CHIEF || worker?.name?.startsWith('babysit-')) return
-  return { pane, worker }
+  return current
 }
 
 async function recordWorkerFinish(
@@ -314,9 +350,11 @@ async function recordWorkerFinish(
   return recordFinish($, runtime.root, pane, cwd, worker?.terminal_title_stripped || '', answer, aborted, signal)
 }
 
-async function recordWorkerReply($: EngineInterface, runtime: Runtime) {
+async function recordWorkerReply(
+  $: EngineInterface, runtime: Runtime, worker: ReturnType<typeof currentWorker>,
+) {
   const at = await $.clock.now()
-  const current = await currentWorker($, runtime)
+  const current = await worker
   if (current) await recordReply($, runtime.root, current.pane, at)
 }
 
@@ -356,6 +394,7 @@ async function recordWorkerClear($: EngineInterface, runtime: Runtime) {
 export const register: Register = on => {
   const runtime: Runtime = {
     binary: 'herdr', root: '', path: '', cwd: '', inbox: new InboxStore('', 'herdr'),
+    prs: new PrPanel(), writer: new PrWriter(),
     agents: [], retries: 0, closed: false, opening: false, refreshing: false, drawQueue: Promise.resolve(),
   }
 
@@ -373,6 +412,7 @@ export const register: Register = on => {
           }
           runtime.retries = 0
           await refresh($, runtime)
+          if (runtime.paneId) void reset($, runtime.writer, runtime.root, runtime.paneId)
         }
       } catch {
         // 環境変数を取得できない場合はパネルを無効にする。
@@ -411,10 +451,16 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
-    if (!runtime.root || runtime.timer || e.reason !== 'clear') return next(e)
+    if (!runtime.root || e.reason !== 'clear') return next(e)
+    const cleared = runtime.paneId && reset($, runtime.writer, runtime.root, runtime.paneId, true)
+    if (runtime.timer) {
+      const result = await next(e)
+      await cleared
+      return result
+    }
     const recording = recordWorkerClear($, runtime).catch(() => {})
     const result = await next(e)
-    await recording
+    await Promise.all([recording, cleared])
     return result
   })
 
@@ -432,6 +478,11 @@ export const register: Register = on => {
     }
     try {
       const result = await next(e)
+      if (runtime.root && !result.deny && !result.isError && !result.result?.interrupted &&
+          !result.result?.backgroundTaskId) {
+        bash($, runtime.writer, runtime.root, () => currentAgent($, runtime),
+          e.command, result.result?.gitOperation)
+      }
       if (runtime.path && e.command.includes(CHIEF)) {
         await refresh($, runtime, result.deny || result.isError ? '' : e.command)
       }
@@ -453,7 +504,9 @@ export const register: Register = on => {
     runtime.poll?.abort()
     if (!runtime.timer) {
       if (runtime.root && e.origin.kind === 'composer' && !e.command && !e.text.startsWith('/')) {
-        void recordWorkerReply($, runtime).catch(() => {})
+        const worker = currentWorker($, runtime).catch(() => undefined)
+        void recordWorkerReply($, runtime, worker).catch(() => {})
+        prompt($, runtime.writer, runtime.root, worker, e.text)
       }
       return next(e)
     }
@@ -524,14 +577,15 @@ export const register: Register = on => {
             <Text color={color} weight={color === 'success' ? undefined : 'bold'} wrap="truncate-end">
               {title} {rows.length}
             </Text>
-            {rows.map(({ name, text, inbox }, i) =>
+            {rows.map(({ name, text, inbox, pr }, i) =>
               <Box flexDirection="row" alignItems="flex-start" marginTop={i ? 1 : 0} paddingLeft={2} gap={2}>
                 {inbox?.n !== undefined && <Box width={3} flexShrink={0}><Text>{inbox.n}</Text></Box>}
                 <Box width={nameWidth} flexShrink={0}>
                   <Text wrap="wrap">{name.replace(/\s+/g, ' ')}</Text>
                 </Box>
-                <Box flexGrow={1} flexShrink={1}>
+                <Box flexDirection="column" flexGrow={1} flexShrink={1}>
                   <Text wrap="wrap">{text.replace(/\s+/g, ' ')}</Text>
+                  {pr && <Text color="subtle" wrap="wrap">{pr}</Text>}
                 </Box>
                 {inbox && inbox.sequences.length > 1 &&
                   <Box flexShrink={0}><Text>ほか{inbox.sequences.length - 1}件</Text></Box>}

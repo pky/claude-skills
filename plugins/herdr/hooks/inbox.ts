@@ -1,4 +1,5 @@
 import type { EngineInterface } from 'claude-code'
+import type { Work } from './pr'
 
 export type Agent = {
   agent: string
@@ -26,6 +27,7 @@ type Item = {
   done?: boolean
   at: number
   stoppedAt?: number
+  work?: Work
 }
 
 type Inbox = {
@@ -226,7 +228,7 @@ function numberFor(inbox: Inbox, pane: string, done?: boolean) {
 type FileRecord = Marker & { path: string }
 type Finished = FileRecord & { cwd: string; title: string; answer: string; aborted?: boolean }
 
-function recordPath(root: string, kind: string, pane: string, at?: number) {
+export function recordPath(root: string, kind: string, pane: string, at?: number) {
   const suffix = at === undefined ? '' : '-' + at
   return root + '/' + kind + '/' + pane.replaceAll(':', '_') + suffix + '.json'
 }
@@ -591,14 +593,23 @@ function describesStop(file: Finished, agent: Agent) {
   return file.seq === undefined || file.seq === agent.completion_seq
 }
 
+function workAt(work: Work | undefined, stop: number) {
+  if (!work || work.at > stop) return
+  const { repo, branch, number, at, askedAt, mentions } = work
+  if (askedAt !== undefined && askedAt <= stop) return { repo, branch, number, at, askedAt, mentions }
+  return { repo, branch, number, at }
+}
+
 function addItem(
-  inbox: Inbox, entries: Entries, agent: Agent, seq: number, answer: Answer, now: number, stoppedAt?: number,
+  inbox: Inbox, entries: Entries, agent: Agent, seq: number, answer: Answer, work: Work | undefined,
+  now: number, stoppedAt?: number,
 ) {
   const pane = agent.pane_id
   const item: Item = {
     pane, seq, n: numberFor(inbox, pane, answer.done), repo: repoName(agent, entries),
     text: answer.text || agent.terminal_title_stripped?.trim() || '結果を確かめる',
     reply: answer.reply, done: answer.done, at: now, stoppedAt,
+    work: workAt(work, stoppedAt ?? now),
   }
   item.text = itemText(item, entries)
   if (answer.paused && !item.text.startsWith('止まったまま: ')) item.text = '止まったまま: ' + item.text
@@ -628,6 +639,7 @@ async function cleanup($: EngineInterface, store: InboxStore, files: FileRecord[
 
 export async function refresh(
   $: EngineInterface, store: InboxStore, agents: Agent[], workers: Agent[], entries: Entries, tabs: Map<string, string>,
+  works: Map<string, Work>,
 ) {
   const [snapshot, clears, replies, finishes] = await Promise.all([
     readInbox($, store.root + '/inbox.json'),
@@ -730,7 +742,7 @@ export async function refresh(
         agent: 'claude', agent_status: 'done', pane_id: pane, tab_id: '',
         cwd: file.cwd, terminal_title_stripped: file.title,
       }
-      addItem(inbox, entries, agent, seq, answer, now, at)
+      addItem(inbox, entries, agent, seq, answer, works.get(pane), now, at)
       consumed.push(file)
     }
     for (const agent of workers) {
@@ -754,7 +766,7 @@ export async function refresh(
       }
       const paused = isPaused(answer, agent, codexTabs)
       if (paused && waiting(store, pane, continued ? previous.seq : seq, answer, now)) continue
-      addItem(inbox, entries, agent, seq, { ...answer, paused }, now)
+      addItem(inbox, entries, agent, seq, { ...answer, paused }, works.get(pane), now)
     }
     inbox.items.forEach(updateTab)
     additions.push(...inbox.items.slice(start))
@@ -789,6 +801,7 @@ export async function refresh(
       const item: Item = {
         pane: agent.pane_id, seq: agent.completion_seq!, repo: repoName(agent, entries),
         text, done: answer.done, reply: answer.reply, at: now,
+        work: workAt(works.get(agent.pane_id), useRecord ? file.at : now),
       }
       updateTab(item)
       store.unsaved.push(item)
