@@ -1,6 +1,5 @@
 {
   "name": "herdr",
-  "types": "./types/index.d.ts",
   "description": "Herdr のペインで Codex を動かす手順（codex-in-herdr）。複数の Claude セッションの窓口になり、起動、止まったセッションの検知、返事待ちの一覧を受け持つ（chief-of-staff）",
   "author": {
     "name": "pky"
