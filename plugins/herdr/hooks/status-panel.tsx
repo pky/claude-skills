@@ -343,7 +343,7 @@ async function currentAgent($: EngineInterface, runtime: Runtime, timeoutMs = 50
 async function currentWorker($: EngineInterface, runtime: Runtime) {
   const current = await currentAgent($, runtime)
   const worker = current?.worker
-  if (worker?.name === CHIEF || worker?.name?.startsWith('babysit-')) return
+  if (worker?.name === CHIEF) return
   return current
 }
 
@@ -353,6 +353,7 @@ async function recordWorkerFinish(
   const current = await currentWorker($, runtime)
   if (!current) return
   const { pane, worker } = current
+  if (worker?.name?.startsWith('babysit-') && !parseAnswer(answer, false).reply) return
   const cwd = worker?.foreground_cwd || worker?.cwd || runtime.cwd
   // PRの書き込みが遅れても、完了記録の保存時間を確保する。
   const work = Promise.race([
