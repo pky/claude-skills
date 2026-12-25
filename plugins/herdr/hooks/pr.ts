@@ -95,25 +95,19 @@ export async function readPaneWork($: EngineInterface, root: string, pane: strin
   if (record?.pane === pane) return record
 }
 
-async function writeReady($: EngineInterface, root: string, directory: string, number: number, at: number) {
-  let repo: string | undefined
+async function writeReady($: EngineInterface, root: string, repo: string, number: number, at: number) {
+  const path = recordPath(root, 'prs', readyName(repo, number))
   let head: string | undefined
   try {
-    // フォークからの PR でも、PR 自身の URL から対象のリポジトリを決める。
-    const result = await $.process.run(['gh', 'pr', 'view', String(number), '--json', 'headRefOid,url'],
-      { cwd: directory, timeoutMs: 15000 })
+    const result = await $.process.run(['gh', 'pr', 'view', String(number), '-R', repo, '--json', 'headRefOid'],
+      { timeoutMs: 15000 })
     if (result.exitCode === 0 && !result.isStdoutTruncated) {
-      const { headRefOid, url } = JSON.parse(result.stdout)
+      const { headRefOid } = JSON.parse(result.stdout)
       if (typeof headRefOid === 'string' && headRefOid) head = headRefOid
-      const match = typeof url === 'string' ? url.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/) : undefined
-      if (match && Number(match[2]) === number) repo = match[1]
     }
   } catch {
     // HEAD を取得できなくても通知は記録する。
   }
-  repo ??= await origin($, directory)
-  if (!repo) return
-  const path = recordPath(root, 'prs', readyName(repo, number))
   const text = JSON.stringify({ repo, number, at, head })
   for (let attempt = 0; attempt < 3; attempt++) {
     const { version, at: savedAt } = await readRecord($, path)
@@ -184,8 +178,9 @@ export function bash(
     const { pane, worker } = currentPane
     if (worker?.name?.startsWith('babysit-')) {
       if (!ready) return
+      const repo = await origin($, directory)
       const number = Number(ready[1])
-      if (positive(number)) await writeReady($, root, directory, number, at)
+      if (repo && positive(number)) await writeReady($, root, repo, number, at)
       return
     }
     if (!branch && !url) return
@@ -193,13 +188,11 @@ export function bash(
       if (!url) return
       branch = undefined
     }
-    let repo = url?.[1] ?? await origin($, directory)
+    const repo = url?.[1] ?? await origin($, directory)
     if (!repo) return
     const path = recordPath(root, 'prs', pane)
     const { record, version } = await readRecord($, path)
     if (version === undefined) return
-    // フォークの origin から見たコミットや push でも、作成した PR の本家のリポジトリを保つ。
-    if (!url && record?.session === session && record.number && record.branch === branch) repo = record.repo
     const previous = record?.session === session && record.repo === repo ? record : undefined
     let number: number | undefined
     let current = branch
