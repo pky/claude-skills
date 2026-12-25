@@ -20,7 +20,7 @@ description: Herdr の中（HERDR_ENV=1）で、このセッションを複数�
 - 止まったかどうかと、もう報告したかどうかは、herdr の値で判定する。idle と done のワーカーは `completion_seq`、blocked のワーカーは `state_change_seq` を、`~/Documents/cos/reported.json` にある同じ pane_id の `seq` と比べ、同じなら報告済みとして報告しない。ファイルか項目がなければ、まだ報告していないものとして扱う。報告しそびれるより、重ねて報告する方を選ぶ
 - `reported.json` は窓口だけが書く。止まったワーカーの画面を読んだら、報告を書く前に `{"wC:p3H": {"seq": 7964, "last": "返事待ち: #126 をマージする"}}` の形で、`seq` に判定に使った値を、`last` に画面の最後の文をそのまま書く。ワーカーのペインを閉じたら、その pane_id の項目を消す
 - 待機中の会話が自動で要約されても `completion_seq` は増える。画面の応答のあとに `Compacted while idle` の行があり、その行より上の最後の文が `last` と同じなら（端末の折り返しの違いは無視する）、新しい完了ではないので、`seq` だけを書き換えて報告しない。違うか、読み取れなければ報告する
-- `babysit-` で始まる見張り役は、確認のたびに止まって `completion_seq` が増えるので、idle と done の停止は `completion_seq` で判定しない。見張り役がいれば、`<TMPDIR>/babysit-handoff/<リポジトリ名>-<PR 番号>-reported.md`（`<TMPDIR>` は `printenv TMPDIR` の出力。agent 名のリポジトリ名は小文字で切り詰められていることがある）を読み、`判断待ち:` の行のうち、対応する `判断済み:` の行がないものを、利用者の判断待ちとする。その内容が `reported.json` の `last` と違えば、状態を聞かれていなくても報告し、`last` に内容を書く（`seq` は書かない）。画面が「変化なし」に変わっていても、判断待ちは続いている。知らせが届いたのに記録に行がなければ、画面の `返事待ち:` の行から報告する。見張り役の blocked は、状態を聞かれたときだけ書く
+- `babysit-` で始まる見張り役は、確認のたびに止まって `completion_seq` が増えるので、idle と done の停止は `completion_seq` で判定しない。見張り役がいれば、`<TMPDIR>/babysit-handoff/<リポジトリ名>-<PR 番号>-reported.md`（`<TMPDIR>` は `printenv TMPDIR` の出力。agent 名のリポジトリ名は小文字で切り詰められていることがある）を読み、`判断待ち:` の行のうち、対応する `判断済み:` の行がないものを、利用者の判断待ちとする。`reported.json` の `last` に含まれない判断待ちがあれば、状態を聞かれていなくてもそれを報告し、`last` を、いま残っている判断待ちの内容すべてに書き換える（`seq` は書かない）。画面が「変化なし」に変わっていても、判断待ちは続いている。知らせが届いたのに記録に行がなければ、画面の `返事待ち:` の行から報告し、その内容を `last` に書く（`last` に同じ内容があれば報告しない）。見張り役の blocked は、状態を聞かれたときだけ書く
 - 返答の前に打った `herdr agent list` に、上の値の判定でまだ報告していない停止があれば、`herdr agent read <pane_id> --lines 40` で画面を読み、その返答に必ず下の「報告の形」で一緒に書く。状態を聞かれたら、報告済みでも利用者の番のものを「報告の形」で書き、なければ1行で「あなたの番はありません」と書く
 - 止まったワーカーは、下の hook の知らせで拾う。`herdr agent wait` をバックグラウンドで動かして待つことも、一定間隔で `herdr agent list` を打つ巡回もしない（ワーカーが途中で止まるたびに窓口が起き、token を使うため）
 - スキルを呼ばれた直後に、`herdr pane current --current` で取った自分の pane_id（`result.pane.pane_id`）で `herdr agent rename <自分の pane_id> chief-of-staff` を打ち、自分のエージェント名を `chief-of-staff` にする。herdr プラグインの hook（`hooks/notify-chief.py`）は、この名前で窓口のペインを探し、ほかの Claude が完了したか返事待ちになったときに「herdr:chief-of-staff の知らせ: <pane_id> 完了」か「herdr:chief-of-staff の知らせ: <pane_id> 返事待ち」を窓口に送る。名前がほかのペインで使われていて失敗したら、窓口が2つになるので、そのペインの pane_id を添えて利用者に聞く
@@ -40,6 +40,7 @@ description: Herdr の中（HERDR_ENV=1）で、このセッションを複数�
   - 使えるワーカー: `agent` が `claude` で、`agent_status` が `idle` か `done`。さらに `herdr agent read <pane_id> --lines 40` で画面を読み、最後の報告が完了で、質問や判断の依頼で終わっていないもの。次のワーカーは使わない
     - 画面の最後が質問か判断の依頼のワーカー（返事待ち。`/clear` や新しい依頼で、質問の文脈が消えるか、依頼が返事として入る）
     - 完了をまだ報告していないワーカー（「止まったワーカーの検知」の判定に従う）。先に「報告の形」で報告する
+    - 最後の行が `終わった:` でない完了を報告したあと、利用者がその結果にまだ何も答えていないワーカー。`/clear` すると、利用者がまだ見ていない結果の本文が画面から消えるため。使いたいときは、先に結果を見てもらう
     - 見張りを続けているワーカー。`herdr pane list` には `name` がないので、`herdr agent list` で同じ pane_id の `name` を見て、`babysit-` で始まるものと、画面に /loop や babysit の見張りが出ているものを外す
   - 使えるシェル: `agent` がなく、`herdr pane process-info --pane <pane_id>` の `foreground_processes` がシェル1つだけ（pid が `shell_pid` と同じ）
   - 使えない: 上の条件に当たらないワーカー、`working` か `blocked` のワーカー、シェル以外のプログラムが前面で動いているペイン
