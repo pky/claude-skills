@@ -50,7 +50,11 @@ def main():
     # Notification は、権限の確認や質問の画面が出たまま操作がないときに発火する。
     is_stop = data.get("hook_event_name") == "Stop"
     kind = classify_stop(data) if is_stop else WAITING
-    if not kind:
+    decision = False
+    if is_stop:
+        lines = (data.get("last_assistant_message") or "").rstrip().splitlines()
+        decision = bool(lines and re.match("返事待ち[:：]", lines[-1].strip(" *_`")))
+    if not kind and not decision:
         return
 
     chief = (herdr("agent", "get", CHIEF_NAME) or {}).get("agent")
@@ -62,9 +66,13 @@ def main():
     if not worker or not worker.get("pane_id") or worker["pane_id"] == chief["pane_id"]:
         return
 
-    # 見張り役は確認のたびに止まるので知らせない。名前は pane current の結果に含まれない。
+    # 見張り役は最終行で返事待ちを宣言した回だけ知らせる。
     agent = (herdr("agent", "get", worker["pane_id"]) or {}).get("agent") or {}
     if (agent.get("name") or "").startswith(BABYSIT_PREFIX):
+        if not decision:
+            return
+        kind = WAITING
+    elif not kind:
         return
 
     # ほかの Stop hook に止められて応答が続くときと、もう操作されたときは、止まらないので知らせない。
