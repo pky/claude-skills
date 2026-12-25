@@ -89,6 +89,37 @@ class SimLeaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertFalse(self.pool.exists())
 
+    def test_sync_drops_missing_devices_and_appends_new_iphones(self):
+        self.write_pool(content=f"{UDIDS[4]} gone\n{UDIDS[1]} kept-name\n")
+        result = self.run_cli("sync", self.write_list())
+        self.assert_success(result)
+        self.assertEqual(self.pool.read_text(encoding="utf-8").splitlines(), [
+            f"{UDIDS[1]} kept-name",
+            f"{UDIDS[0]} iPhone-18-Pro-iOS27.2",
+        ])
+        self.assertIn(f"外した台: {UDIDS[4]}", result.stderr)
+        self.assertIn(f"足した台: {UDIDS[0]}", result.stderr)
+        self.assertEqual([p.name for p in self.pool.parent.iterdir()], ["pool.txt"])
+
+    def test_sync_keeps_commented_device_excluded(self):
+        content = f"# {UDIDS[0]} excluded\n{UDIDS[1]} kept\n"
+        self.write_pool(content=content)
+        self.assert_success(self.run_cli("sync", self.write_list()))
+        self.assertEqual(self.pool.read_text(encoding="utf-8"), content)
+
+    def test_sync_without_iphones_preserves_pool(self):
+        self.write_pool()
+        original = self.pool.read_bytes()
+        result = self.run_cli("sync", self.write_list(""))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.pool.read_bytes(), original)
+
+    def test_sync_preserves_lease_of_kept_device(self):
+        self.write_pool()
+        udid = self.acquire("worker")
+        self.assert_success(self.run_cli("sync", self.write_list()))
+        self.assertEqual((self.locks / udid / "owner").read_text().strip(), "worker")
+
     def test_acquire_returns_first_free_udid_only_and_then_next(self):
         self.write_pool()
         for udid in UDIDS[:2]:
