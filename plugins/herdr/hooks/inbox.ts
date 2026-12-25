@@ -137,7 +137,7 @@ function stripIdleCompaction(lines: string[]) {
   return true
 }
 
-function parseAnswer(screen: string, fromScreen = true): Answer {
+export function parseAnswer(screen: string, fromScreen = true): Answer {
   const lines = screen.split(/\r?\n/)
   if (fromScreen) {
     const rule = /^\s*─{3,}/
@@ -196,7 +196,7 @@ function parseLines(lines: string[], fromScreen: boolean): Answer {
     const text = paragraph.slice(declaration.index, end).join('').slice(declaration.length).trim()
     return {
       done: kind === '終わった' && text ? true : undefined,
-      declared: true, reply: kind === '返事待ち', paused: kind === '作業中',
+      declared: true, reply: kind === '返事待ち', paused: kind === '作業中', question: kind === '確認待ち',
       text: text || paragraph[0] || '',
     }
   }
@@ -595,8 +595,8 @@ function describesStop(file: Finished, agent: Agent) {
 
 function workAt(work: Work | undefined, stop: number) {
   if (!work || work.at > stop) return
-  const { repo, branch, number, at, askedAt, mentions } = work
-  if (askedAt !== undefined && askedAt <= stop) return { repo, branch, number, at, askedAt, mentions }
+  const { repo, branch, number, at, askedAt, mentions, reply } = work
+  if (askedAt !== undefined && askedAt <= stop) return { repo, branch, number, at, askedAt, mentions, reply }
   return { repo, branch, number, at }
 }
 

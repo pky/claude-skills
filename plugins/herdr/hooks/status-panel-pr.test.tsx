@@ -9,7 +9,7 @@ test('作業状況でPRの作成からマージまでを追い、次の依頼で
   const versions = new Map<string, number>()
   const worker = {
     pane_id: 'w:1', agent: 'claude', tab_id: 'a', cwd: '/works/app', agent_status: 'working',
-    terminal_title_stripped: '一覧を直す', completion_seq: undefined as number | undefined,
+    terminal_title_stripped: '一覧を直す', completion_seq: undefined as number | undefined, state_change_seq: 1,
   }
   const agents = [worker, { ...worker, pane_id: 'w:2', name: 'chief-of-staff' }]
   let current = worker.pane_id
@@ -18,9 +18,10 @@ test('作業状況でPRの作成からマージまでを追い、次の依頼で
   let created = false
   const pr = {
     number: 12, state: 'OPEN', isDraft: false, createdAt: new Date(now).toISOString(),
+    headRefOid: 'a'.repeat(40), mergedAt: undefined as string | undefined,
     headRepositoryOwner: { login: 'example' }, author: { login: 'author' },
     commits: { nodes: [{ commit: { committedDate: new Date(now - 1000).toISOString() } }] },
-    reviews: { nodes: [] as { submittedAt: string }[] },
+    latestOpinionatedReviews: { nodes: [] as { state: string; submittedAt: string }[] },
     reviewThreads: { nodes: [] },
   }
   const result = (stdout: string, exitCode = 0) => ({ value: {
@@ -28,8 +29,16 @@ test('作業状況でPRの作成からマージまでを追い、次の依頼で
   } })
   on('process.run', (_, e) => {
     const [binary, noun, verb] = e.argv
-    if (binary === 'git') return result(noun === 'config' ? 'git@github.com:example/app.git\n' : 'feature/list\n')
+    if (binary === 'git') {
+      if (noun === 'config') return result('git@github.com:example/app.git\n')
+      if (noun === 'rev-parse') return result('a'.repeat(40))
+      return result('feature/list\n')
+    }
     if (binary === 'gh') {
+      if (noun === 'pr') {
+        if (e.argv.join(' ') !== 'gh pr view 12 -R example/app --json headRefOid') return result('', 1)
+        return result(JSON.stringify({ headRefOid: pr.headRefOid }))
+      }
       calls++
       const query = e.argv.join(' ')
       const alias = query.match(/(\w+)\s*:\s*repository\s*\(/)?.[1]
@@ -41,7 +50,7 @@ test('作業状況でPRの作成からマージまでを追い、次の依頼で
       if (!query.includes('"feature/list"')) return result('', 1)
       if (created && !query.includes('pullRequest(number: 12)')) return result('', 1)
       const data = { [alias]: {
-        isFork: false, byBranch: { nodes: created ? [pr] : [] }, byNumber: created ? pr : null,
+        isFork: false, owner: { login: 'example' }, byBranch: { nodes: created ? [pr] : [] }, byNumber: created ? pr : null,
       } }
       return result(JSON.stringify({ data }))
     }
@@ -70,14 +79,28 @@ test('作業状況でPRの作成からマージまでを追い、次の依頼で
   on('session.surface', () => ({ value: 'terminal' }))
   on('session.cwd', () => ({ value: worker.cwd }))
   on('session.id', () => ({ value: 'session-' + current }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
-  on('tool.call', { tool: 'Bash' }, (_, e) => ({ result: e.command === 'gh pr create' ? {
-    gitOperation: { pr: { action: 'created', number: 12, url: 'https://github.com/example/app/pull/12' } },
-  } : {} }))
+  on('tool.call', { tool: 'Bash' }, (_, e) => {
+    if (e.command === 'git commit') {
+      return { result: { gitOperation: { commit: { branch: 'feature/other', sha: 'b', kind: 'committed' } } } }
+    }
+    if (e.command === 'gh pr create') {
+      return { result: { gitOperation: {
+        pr: { action: 'created', number: 12, url: 'https://github.com/example/app/pull/12' },
+      } } }
+    }
+    return { result: {} }
+  })
   on('ui.open', () => ({ value: { isPlaced: true } }))
 
-  const bash = async (command: string) => {
-    await $.tool.call({ tool: 'Bash', command })
+  const bash = async (command: string, agentId?: string) => {
+    await $.tool.call({ tool: 'Bash', command, agentId })
+    await clock.settle()
+  }
+  const submit = async (text: string) => {
+    await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
     await clock.settle()
   }
   const draw = async (dismiss = false) => {
@@ -110,7 +133,7 @@ test('作業状況でPRの作成からマージまでを追い、次の依頼で
   }
 
   await start(worker.pane_id)
-  await bash('wt-create feature/list')
+  await bash('wt-create --base main feature/list')
   await start('w:2')
   expect(await draw()).toContain('PR まだ')
   expect(await show()).toContain('PR まだ')
@@ -119,6 +142,7 @@ test('作業状況でPRの作成からマージまでを追い、次の依頼で
   await start(worker.pane_id)
   created = true
   await bash('gh pr create')
+  await bash('git commit', 'child')
   agents.push({ ...worker, pane_id: 'w:3', name: 'babysit-app-12' })
   const reviewing = await show()
   expect(reviewing).toContain('PR #12 レビュー中（9:01 に作成）')
@@ -126,38 +150,59 @@ test('作業状況でPRの作成からマージまでを追い、次の依頼で
   expect(calls).toBe(2)
   worker.agent_status = 'idle'
   expect(await show()).toContain('レビュー待ち 1タブA#12 レビュー中（9:01 に作成）')
+  agents.push({ ...worker, pane_id: 'w:4', agent_status: 'blocked', state_change_seq: 1 })
+  files.set(root + '/panel.json', JSON.stringify({ 'w:4': { seq: 1, ask: '#12 を確認する' } }))
+  const asking = await show()
+  expect(asking).toContain('#12 を確認する')
+  expect(asking).toContain('レビュー待ち 0')
+  agents.pop()
+  files.delete(root + '/panel.json')
   worker.agent_status = 'working'
-  pr.reviews.nodes.push({ submittedAt: new Date(clock.now()).toISOString() })
-  expect(await show(50000)).toContain('レビュー中')
+  await start(worker.pane_id)
+  await $.turn.complete({ answer: '返事待ち: 続けますか？', turnId: 'one', durationMs: 1000, isAborted: false, reason: 'answer' })
+  await submit('はい、お願いします')
+  expect(await show()).toContain('PR #12 レビュー中（9:01 に作成）')
+  await start(worker.pane_id)
+  await $.turn.start({ turnId: 'next', text: 'prompt の仕組みを調べて' })
+  await submit('prompt の仕組みを調べて')
+  expect(await show()).not.toContain('PR #12')
+  await start(worker.pane_id)
+  await submit('#12 を確認して')
+  expect(await show()).toContain('PR #12 レビュー中（9:01 に作成）')
+  pr.latestOpinionatedReviews.nodes.push({ state: 'CHANGES_REQUESTED', submittedAt: new Date(clock.now()).toISOString() })
+  expect(await show(30000)).toContain('レビュー中')
   expect(calls).toBe(2)
   expect(await show()).toContain('PR #12 指摘を修正中')
 
   await start('w:3')
   await bash('herdr agent prompt w:1 "PR #12 is ready to merge. 確認してください"')
   expect(await show()).toContain('PR #12 マージできる')
+  pr.headRefOid = 'b'.repeat(40)
+  expect(await show(55000)).toContain('PR #12 指摘を修正中')
   pr.state = 'MERGED'
+  pr.mergedAt = new Date(clock.now()).toISOString()
   agents.pop()
   expect(await show(60000)).toContain('PR #12 マージ済み')
   expect(await show(60000)).toContain('PR #12 マージ済み')
-  expect(calls).toBe(4)
+  expect(calls).toBe(5)
 
   await start(worker.pane_id)
-  await $.prompt.submit({ text: '設定を直す', wait: false, origin: { kind: 'composer' } })
-  await clock.settle()
+  await $.turn.start({ turnId: 'two', text: 'prompt の仕組みを調べて' })
+  await submit('prompt の仕組みを調べて')
   expect(await show()).not.toContain('#12')
   await start(worker.pane_id)
-  await bash('wt switch -c feature/settings')
+  await bash('wt switch -c -b main feature/settings')
   worker.agent_status = 'done'
   worker.completion_seq = 1
   expect(await show(10000)).toContain('PR まだ')
-  expect(calls).toBe(5)
+  expect(calls).toBe(6)
   failed = true
   const done = await show(60000)
-  expect(calls).toBe(6)
+  expect(calls).toBe(7)
   expect(done).toContain('一覧を更新')
   expect(done).toContain('PR まだ')
   const stale = await show(300000)
-  expect(calls).toBe(11)
+  expect(calls).toBe(12)
   expect(stale).toContain('一覧を更新')
   expect(stale).not.toContain('PR まだ')
   expect(stale).not.toContain('読めません')

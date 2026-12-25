@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 import {
   acknowledge, attachSequence, dismiss, DISMISS_DELAY, InboxStore, isRecord, itemName, itemText, recordClear, recordFinish, recordReply,
-  refresh as refreshInbox, repoName, rowKey, sentClear,
+  parseAnswer, refresh as refreshInbox, repoName, rowKey, sentClear,
 } from './inbox'
 import type { Agent, Entries } from './inbox'
 import { PrPanel, PrWriter, readPrs, updatePanel, stages, reset, prompt, bash } from './pr'
@@ -153,7 +153,7 @@ function classify({ agents, current, entries, tabs, warning }: PanelData, inbox:
     asks, done, working, idle: [...idleNames],
     warning: [warning, inbox.warning, inbox.dismissalWarning].filter(Boolean).join('\n'),
     reviews: reviews.filter(review => !asks.some(ask =>
-      ask.repo === review.repo && ask.text.match(/#\d+/g)?.includes(review.text)
+      ask.repo === review.repo && ask.text.match(/#\d+/g)?.includes(review.text.match(/^#\d+/)?.[0] ?? '')
     )),
   }
   return { panel, nextReady }
@@ -191,6 +191,9 @@ type Runtime = {
   drawQueue: Promise<void>
   readyTimer?: Timer
   paneId?: string
+  resetPending: boolean
+  turn: 'finished' | 'running' | 'asking'
+  startingText?: string
   poll?: AbortController
   closed: boolean
   opening: boolean
@@ -258,6 +261,10 @@ async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
       try {
         current = await currentPane($, runtime.binary)
         runtime.paneId = current
+        if (runtime.resetPending) {
+          runtime.resetPending = false
+          void reset($, runtime.writer, runtime.root, current)
+        }
         agents = await readAgents($, runtime.binary)
       } catch {
         if (runtime.timer && runtime.panelData) {
@@ -303,7 +310,7 @@ async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
       runtime.timer ??= $.clock.every(5000, () => refresh($, runtime))
       const inbox = runtime.inbox
       const tabs = await readTabs($, runtime.binary)
-      const records = await readPrs($, runtime.root).catch(() => ({ works: new Map(), ready: new Map() }))
+      const records = await readPrs($, runtime.root).catch(() => runtime.prs.records)
       await refreshInbox($, inbox, agents, workers, entries, tabs, records.works)
       const panes = new Set(agents.map(agent => agent.pane_id))
       for (const pane of records.works.keys()) {
@@ -323,11 +330,11 @@ async function refresh($: EngineInterface, runtime: Runtime, command?: string) {
   }
 }
 
-async function currentAgent($: EngineInterface, runtime: Runtime) {
+async function currentAgent($: EngineInterface, runtime: Runtime, timeoutMs = 500) {
   if (await $.session.surface() === null || !await $.fs.exists(runtime.root)) return
   const [pane, agents] = await Promise.all([
-    currentPane($, runtime.binary, 500).catch(() => runtime.paneId),
-    readAgents($, runtime.binary, 500).catch(() => runtime.agents),
+    currentPane($, runtime.binary, timeoutMs).catch(() => runtime.paneId),
+    readAgents($, runtime.binary, timeoutMs).catch(() => runtime.agents),
   ])
   if (!pane) return
   return { pane, worker: agents.find(a => a.pane_id === pane) }
@@ -377,11 +384,11 @@ async function pollSequence(
   }
 }
 
-async function recordWorkerClear($: EngineInterface, runtime: Runtime) {
+async function recordWorkerClear($: EngineInterface, runtime: Runtime, pane: Promise<string | undefined>) {
   const at = await $.clock.now()
   if (await $.session.surface() === null || !await $.fs.exists(runtime.root)) return
   const [id, agents] = await Promise.all([
-    currentPane($, runtime.binary, 800).catch(() => runtime.paneId),
+    pane,
     readAgents($, runtime.binary, 800).catch(() => []),
   ])
   if (!id) return
@@ -395,10 +402,13 @@ export const register: Register = on => {
   const runtime: Runtime = {
     binary: 'herdr', root: '', path: '', cwd: '', inbox: new InboxStore('', 'herdr'),
     prs: new PrPanel(), writer: new PrWriter(),
+    turn: 'finished', resetPending: false,
     agents: [], retries: 0, closed: false, opening: false, refreshing: false, drawQueue: Promise.resolve(),
   }
 
   on('session.start', async ($, e, next) => {
+    runtime.turn = 'finished'
+    runtime.startingText = undefined
     const result = await next(e)
     if (e.isInteractive) {
       try {
@@ -411,8 +421,8 @@ export const register: Register = on => {
             runtime.inbox = new InboxStore(runtime.root, runtime.binary)
           }
           runtime.retries = 0
+          runtime.resetPending = true
           await refresh($, runtime)
-          if (runtime.paneId) void reset($, runtime.writer, runtime.root, runtime.paneId)
         }
       } catch {
         // 環境変数を取得できない場合はパネルを無効にする。
@@ -422,12 +432,19 @@ export const register: Register = on => {
   })
 
   on('turn.start', (_, e, next) => {
-    if (e.agentId === undefined) runtime.poll?.abort()
+    if (e.agentId === undefined) {
+      runtime.poll?.abort()
+      runtime.startingText = runtime.turn === 'finished' ? e.text : undefined
+      runtime.turn = 'running'
+    }
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
     if (!runtime.root || runtime.timer || e.agentId !== undefined) return next(e)
+    const answer = parseAnswer(e.answer, false)
+    runtime.turn = e.isAborted || e.reason === 'aborted' || answer.reply || answer.question ? 'asking' : 'finished'
+    runtime.startingText = undefined
     runtime.poll?.abort()
     const poll = new AbortController()
     runtime.poll = poll
@@ -451,14 +468,10 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
-    if (!runtime.root || e.reason !== 'clear') return next(e)
-    const cleared = runtime.paneId && reset($, runtime.writer, runtime.root, runtime.paneId, true)
-    if (runtime.timer) {
-      const result = await next(e)
-      await cleared
-      return result
-    }
-    const recording = recordWorkerClear($, runtime).catch(() => {})
+    if (!runtime.root || runtime.timer || e.reason !== 'clear') return next(e)
+    const pane = currentPane($, runtime.binary, 800).catch(() => runtime.paneId)
+    const cleared = reset($, runtime.writer, runtime.root, pane, true)
+    const recording = recordWorkerClear($, runtime, pane).catch(() => {})
     const result = await next(e)
     await Promise.all([recording, cleared])
     return result
@@ -480,8 +493,8 @@ export const register: Register = on => {
       const result = await next(e)
       if (runtime.root && !result.deny && !result.isError && !result.result?.interrupted &&
           !result.result?.backgroundTaskId) {
-        bash($, runtime.writer, runtime.root, () => currentAgent($, runtime),
-          e.command, result.result?.gitOperation)
+        bash($, runtime.writer, runtime.root, () => currentAgent($, runtime, 5000),
+          e.command, result.result?.gitOperation, e.agentId !== undefined)
       }
       if (runtime.path && e.command.includes(CHIEF)) {
         await refresh($, runtime, result.deny || result.isError ? '' : e.command)
@@ -506,7 +519,10 @@ export const register: Register = on => {
       if (runtime.root && e.origin.kind === 'composer' && !e.command && !e.text.startsWith('/')) {
         const worker = currentWorker($, runtime).catch(() => undefined)
         void recordWorkerReply($, runtime, worker).catch(() => {})
-        prompt($, runtime.writer, runtime.root, worker, e.text)
+        // 同じ送信の turn.start が先に届いた場合は、開始前の状態を使う。
+        const answering = runtime.turn !== 'finished' && (e.turnId !== undefined || runtime.startingText !== e.text)
+        runtime.startingText = undefined
+        prompt($, runtime.writer, runtime.root, worker, e.text, answering)
       }
       return next(e)
     }
