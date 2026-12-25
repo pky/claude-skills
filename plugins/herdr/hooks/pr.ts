@@ -193,11 +193,13 @@ export function bash(
       if (!url) return
       branch = undefined
     }
-    const repo = url?.[1] ?? await origin($, directory)
+    let repo = url?.[1] ?? await origin($, directory)
     if (!repo) return
     const path = recordPath(root, 'prs', pane)
     const { record, version } = await readRecord($, path)
     if (version === undefined) return
+    // フォークの origin から見たコミットや push でも、作成した PR の本家のリポジトリを保つ。
+    if (!url && record?.session === session && record.number && record.branch === branch) repo = record.repo
     const previous = record?.session === session && record.repo === repo ? record : undefined
     let number: number | undefined
     let current = branch
