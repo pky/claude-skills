@@ -1286,6 +1286,38 @@ test('完了時の一覧からcwdとタイトルを更新し、改名された�
   expect(h.writes).toEqual([entry.path])
 })
 
+test('見張り役の返事待ちは次の確認後もあなたの番に残り、利用者が返事を送ると消える', async ($, on) => {
+  const h = setup($, on)
+  h.files.set(root, '')
+  const watcher = { ...worker(first, 10), name: 'babysit-42' }
+  h.agents.splice(0, 2, watcher)
+  h.tabs.push({ tab_id: 'main', label: '開発' })
+  await h.start(first)
+  await $.turn.complete(turn('返事待ち: #42 公開を確認してください'))
+  await h.clock.advance(300)
+  await h.start()
+  expect(await h.draw()).toContain('あなたの番1')
+  expect(h.inbox()?.items).toMatchObject([{
+    pane: first, seq: 10, reply: true, tab: { id: 'main', label: '開発' },
+  }])
+
+  await h.start(first)
+  watcher.completion_seq = 11
+  await $.turn.complete(turn('変化なし', 'next'))
+  await h.clock.advance(300)
+  await h.start()
+  expect(await h.draw()).toContain('あなたの番1')
+  expect(h.inbox()?.items).toHaveLength(1)
+  expect(h.reads).toEqual([])
+
+  await h.start(first)
+  await h.submit('公開してください')
+  await h.clock.settle()
+  await h.start()
+  expect(h.inbox()?.items).toEqual([])
+  expect(await h.draw()).not.toContain('あなたの番1')
+})
+
 test('取り直しの間に返事待ちから再開した完了を10秒後に負のseqで登録する', async ($, on) => {
   const h = setup($, on, saved())
   await h.start()

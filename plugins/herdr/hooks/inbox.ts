@@ -135,7 +135,7 @@ function stripIdleCompaction(lines: string[]) {
   return true
 }
 
-function parseAnswer(screen: string, fromScreen = true): Answer {
+export function parseAnswer(screen: string, fromScreen = true): Answer {
   const lines = screen.split(/\r?\n/)
   if (fromScreen) {
     const rule = /^\s*─{3,}/
@@ -641,13 +641,16 @@ export async function refresh(
   }
   const codexTabs = new Set(agents.filter(a => a.agent === 'codex' && a.agent_status === 'working').map(a => a.tab_id))
   const byPane = new Map(workers.map(a => [a.pane_id, a]))
+  const watchers = new Map(agents.filter(a => a.agent === 'claude' && a.name?.startsWith('babysit-'))
+    .map(a => [a.pane_id, a]))
   const updateTab = (item: Item) => {
-    const id = byPane.get(item.pane)?.tab_id ?? item.tab?.id
+    const id = (byPane.get(item.pane) ?? watchers.get(item.pane))?.tab_id ?? item.tab?.id
     if (id === undefined) return
     const label = tabs.get(id)
     if (label && (item.tab?.id !== id || item.tab.label !== label)) item.tab = { id, label }
   }
-  const excluded = new Set(agents.filter(a => a.agent === 'claude' && !byPane.has(a.pane_id)).map(a => a.pane_id))
+  const excluded = new Set(agents.filter(a => a.agent === 'claude' && !byPane.has(a.pane_id) &&
+    !watchers.has(a.pane_id)).map(a => a.pane_id))
   const processed = (file: FileRecord) => store.processedMarkers.get(file.path) === file.at
   const finished = (finishes.files as Finished[]).filter(file => !processed(file)).sort((a, b) => a.at - b.at)
   const latest = new Map<string, Finished>()
@@ -704,6 +707,10 @@ export async function refresh(
         continue
       }
       const answer = parseAnswer(file.answer, false)
+      if (watchers.has(pane) && !answer.reply) {
+        consumed.push(file)
+        continue
+      }
       const duplicate = inbox.items.some(item => item.pane === pane && item.stoppedAt === at)
       if (duplicate || (answer.reply && at <= (replied.get(pane) ?? -Infinity))) {
         if (current) inbox.seen[pane] = worker.completion_seq!
@@ -725,7 +732,8 @@ export async function refresh(
         if (waiting(store, pane, file.seq ?? worker.completion_seq!, answer, now, file.path)) continue
         answer.paused = true
       }
-      const seq = current ? worker.completion_seq! : historicalSeq(inbox, at)
+      const recordedSeq = watchers.has(pane) ? file.seq : undefined
+      const seq = current ? worker.completion_seq! : recordedSeq ?? historicalSeq(inbox, at)
       const agent: Agent = {
         agent: 'claude', agent_status: 'done', pane_id: pane, tab_id: '',
         cwd: file.cwd, terminal_title_stripped: file.title,

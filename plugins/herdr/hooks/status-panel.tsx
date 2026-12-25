@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 import {
-  acknowledge, attachSequence, dismiss, DISMISS_DELAY, InboxStore, isRecord, itemName, itemText, recordClear, recordFinish, recordReply,
+  acknowledge, attachSequence, dismiss, DISMISS_DELAY, InboxStore, isRecord, itemName, itemText, parseAnswer, recordClear, recordFinish, recordReply,
   refresh as refreshInbox, repoName, rowKey, sentClear,
 } from './inbox'
 import type { Agent, Entries } from './inbox'
@@ -300,7 +300,7 @@ async function currentWorker($: EngineInterface, runtime: Runtime) {
   ])
   if (!pane) return
   const worker = agents.find(a => a.pane_id === pane)
-  if (worker?.name === CHIEF || worker?.name?.startsWith('babysit-')) return
+  if (worker?.name === CHIEF) return
   return { pane, worker }
 }
 
@@ -310,6 +310,7 @@ async function recordWorkerFinish(
   const current = await currentWorker($, runtime)
   if (!current) return
   const { pane, worker } = current
+  if (worker?.name?.startsWith('babysit-') && !parseAnswer(answer, false).reply) return
   const cwd = worker?.foreground_cwd || worker?.cwd || runtime.cwd
   return recordFinish($, runtime.root, pane, cwd, worker?.terminal_title_stripped || '', answer, aborted, signal)
 }
