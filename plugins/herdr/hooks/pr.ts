@@ -90,6 +90,11 @@ async function readRecord($: EngineInterface, path: string) {
   }
 }
 
+export async function readPaneWork($: EngineInterface, root: string, pane: string) {
+  const { record } = await readRecord($, recordPath(root, 'prs', pane))
+  if (record?.pane === pane) return record
+}
+
 async function writeReady($: EngineInterface, root: string, repo: string, number: number, at: number) {
   const path = recordPath(root, 'prs', readyName(repo, number))
   let head: string | undefined
@@ -292,10 +297,14 @@ function select(work: Work, repo?: Repository) {
   const candidates = (repo.byBranch?.nodes ?? []).filter(pr =>
     typeof pr?.headRepositoryOwner?.login === 'string' && pr.headRepositoryOwner.login.toLowerCase() === owner)
   if (repo.byNumber) candidates.push(repo.byNumber)
-  return candidates.filter(pr => positive(pr.number) &&
+  const eligible = candidates.filter(pr => positive(pr.number) &&
     !(pr.mergedAt && Date.parse(pr.mergedAt) < work.at) &&
     !(pr.closedAt && Date.parse(pr.closedAt) < work.at))
-    .sort((a, b) => b.number - a.number)[0]
+  const recorded = repo.byNumber
+  if (work.number && recorded?.number === work.number && recorded.state === 'OPEN' && eligible.includes(recorded)) {
+    return recorded
+  }
+  return eligible.sort((a, b) => b.number - a.number)[0]
 }
 
 function createdTime(created: number, now: number) {

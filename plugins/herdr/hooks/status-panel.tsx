@@ -5,7 +5,7 @@ import {
   parseAnswer, refresh as refreshInbox, repoName, rowKey, sentClear,
 } from './inbox'
 import type { Agent, Entries } from './inbox'
-import { PrPanel, PrWriter, readPrs, updatePanel, stages, reset, prompt, bash } from './pr'
+import { PrPanel, PrWriter, readPaneWork, readPrs, updatePanel, stages, reset, prompt, bash } from './pr'
 import type { Work } from './pr'
 import type { StatusPanel, StatusRow } from '../types'
 
@@ -354,7 +354,12 @@ async function recordWorkerFinish(
   if (!current) return
   const { pane, worker } = current
   const cwd = worker?.foreground_cwd || worker?.cwd || runtime.cwd
-  return recordFinish($, runtime.root, pane, cwd, worker?.terminal_title_stripped || '', answer, aborted, signal)
+  // PRの書き込みが遅れても、完了記録の保存時間を確保する。
+  const work = Promise.race([
+    runtime.writer.queue.then(() => readPaneWork($, runtime.root, pane)).catch(() => undefined),
+    $.clock.sleep(250, { signal }).then(() => undefined),
+  ])
+  return recordFinish($, runtime.root, pane, cwd, worker?.terminal_title_stripped || '', answer, aborted, signal, work)
 }
 
 async function recordWorkerReply(

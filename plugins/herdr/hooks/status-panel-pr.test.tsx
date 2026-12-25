@@ -1,4 +1,90 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { PrPanel, stages } from './pr'
+
+test('同じブランチに複数のPRがあるときは記録済みのOPENのPRを優先する', () => {
+  const panel = new PrPanel()
+  const work = { repo: 'example/app', branch: 'feature/demo', number: 12, at: 1000 }
+  const pr = {
+    number: 12, state: 'OPEN', isDraft: false, createdAt: new Date(work.at).toISOString(),
+    headRepositoryOwner: { login: 'example' },
+  }
+  panel.cache.set(JSON.stringify([work.repo, work.branch, work.number]), {
+    at: work.at, repo: {
+      isFork: false, owner: { login: 'example' }, byNumber: pr, byBranch: { nodes: [pr, { ...pr, number: 13 }] },
+    },
+  })
+  const selected = () => stages(panel, [{ work }], [], work.at).byWork.get(work)?.id
+  expect(selected()).toBe('example/app#12')
+  pr.state = 'CLOSED'
+  expect(selected()).toBe('example/app#13')
+})
+
+test('次の作業でペインのPR記録が更新されても完了時のPR情報を引き継ぐ', async ($, on) => {
+  const now = 1700000000000
+  const clock = mock.clock(on, { now })
+  mock.env(on, { HERDR_ENV: '1', HOME: '/home/user' })
+  const root = '/home/user/Documents/cos'
+  const path = root + '/prs/w_1.json'
+  const work = {
+    repo: 'example/app', branch: 'feature/demo', number: 12, at: now - 2,
+    askedAt: now - 1, mentions: [12], reply: 'merge',
+  }
+  const record = { ...work, pane: 'w:1', session: 'session-a' }
+  const files = new Map([[path, JSON.stringify(record)]])
+  const worker = {
+    pane_id: record.pane, agent: 'claude', tab_id: 'a', cwd: '/works/app', agent_status: 'working',
+    terminal_title_stripped: 'サンプル', completion_seq: 1,
+  }
+  let current = worker.pane_id
+  on('process.run', (_, e) => {
+    const noun = e.argv[1]
+    const result = noun === 'agent' ? { agents: [worker, { ...worker, pane_id: 'w:2', name: 'chief-of-staff' }] }
+      : noun === 'tab' ? { tabs: [] } : { pane: { pane_id: current } }
+    return { value: { stdout: JSON.stringify({ result }), exitCode: 0, stderr: '',
+      isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) || [...files.keys()].some(p => p.startsWith(e.path + '/')) }))
+  on('fs.list', (_, e) => ({ value: [...files.keys()].filter(p => p.startsWith(e.path + '/'))
+    .map(p => ({ name: p.slice(e.path.length + 1), kind: 'file', size: 1, mtimeMs: now, isLink: false })) }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: now, isLink: false, version: 1 } }))
+  on('fs.read', (_, e) => ({ value: files.get(e.path) ?? '' }))
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: { isSet: true, version: 1 } }
+  })
+  on('fs.remove', (_, e) => ({ value: { isDeleted: files.delete(e.path), version: 0 } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.surface', () => ({ value: 'terminal' }))
+  on('session.id', () => ({ value: record.session }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  const start = async () => {
+    await $.session.start({ cwd: worker.cwd, surface: 'terminal', isInteractive: true })
+    await clock.settle()
+  }
+  await start()
+  await $.turn.complete({ answer: '完了: サンプルを更新', turnId: 'one', durationMs: 1000, isAborted: false, reason: 'answer' })
+  await clock.advance(1)
+  files.set(path, JSON.stringify({ ...record, branch: 'feature/next', number: 13, at: now + 1 }))
+  const inboxPath = root + '/inbox.json'
+  files.set(inboxPath, '{')
+  worker.agent_status = 'done'
+  current = 'w:2'
+  await start()
+  const ui = await $.ui.mount({
+    plugin: 'herdr', component: 'Pane', requestId: 'cos-status', surface: 'terminal',
+    props: {
+      title: '作業状況', isFocused: false, bodyColumns: 56, placement: 'dock',
+      scroll: { offset: 0, bodyRows: 20 }, view: {},
+    },
+  })
+  expect((await ui.findAll({ type: 'Text' })).map(row => row.text).join('')).toContain('PR #12')
+  await ui.unmount()
+  files.delete(inboxPath)
+  await clock.advance(10000)
+  const inbox = JSON.parse(files.get(inboxPath)!)
+  expect(inbox.items[0].work).toEqual(work)
+})
 
 test('作業状況でPRの作成からマージまでを追い、次の依頼でも済を押せる', async ($, on) => {
   const now = new Date(2026, 11, 24, 9, 1).getTime()

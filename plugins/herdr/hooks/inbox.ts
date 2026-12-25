@@ -226,7 +226,7 @@ function numberFor(inbox: Inbox, pane: string, done?: boolean) {
 }
 
 type FileRecord = Marker & { path: string }
-type Finished = FileRecord & { cwd: string; title: string; answer: string; aborted?: boolean }
+type Finished = FileRecord & { cwd: string; title: string; answer: string; aborted?: boolean; work?: Work }
 
 export function recordPath(root: string, kind: string, pane: string, at?: number) {
   const suffix = at === undefined ? '' : '-' + at
@@ -243,13 +243,14 @@ export async function recordReply($: EngineInterface, root: string, pane: string
 
 export async function recordFinish(
   $: EngineInterface, root: string, pane: string, cwd: string, title: string, answer: string,
-  aborted: boolean, signal: AbortSignal,
+  aborted: boolean, signal: AbortSignal, pendingWork: Promise<Work | undefined>,
 ) {
   let at = await $.clock.now()
+  const work = workAt(await pendingWork, at)
   const tail = [...answer].slice(-4000).join('')
   while (!signal.aborted) {
     const path = recordPath(root, 'finished', pane, at)
-    const data = { pane, at, cwd, title, answer: tail, aborted: aborted || undefined }
+    const data = { pane, at, cwd, title, answer: tail, aborted: aborted || undefined, work }
     if ((await $.fs.write(path, JSON.stringify(data), { ifVersion: 0 })).isSet) return { path, data }
     at++
   }
@@ -742,7 +743,7 @@ export async function refresh(
         agent: 'claude', agent_status: 'done', pane_id: pane, tab_id: '',
         cwd: file.cwd, terminal_title_stripped: file.title,
       }
-      addItem(inbox, entries, agent, seq, answer, works.get(pane), now, at)
+      addItem(inbox, entries, agent, seq, answer, file.work ?? works.get(pane), now, at)
       consumed.push(file)
     }
     for (const agent of workers) {
@@ -801,7 +802,7 @@ export async function refresh(
       const item: Item = {
         pane: agent.pane_id, seq: agent.completion_seq!, repo: repoName(agent, entries),
         text, done: answer.done, reply: answer.reply, at: now,
-        work: workAt(works.get(agent.pane_id), useRecord ? file.at : now),
+        work: workAt((useRecord ? file.work : undefined) ?? works.get(agent.pane_id), useRecord ? file.at : now),
       }
       updateTab(item)
       store.unsaved.push(item)
