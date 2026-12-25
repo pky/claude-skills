@@ -139,6 +139,8 @@ export function prompt(
     const { record, version } = await readRecord($, path)
     if (record?.session !== session || version === undefined) return
     const mentions = [...text.matchAll(/#(\d+)/g)].map(match => Number(match[1])).filter(Number.isSafeInteger)
+    // 別の依頼の途中の返事では、前の PR の続きに戻さない。
+    if (reply && !mentions.length && record.askedAt !== undefined && (!record.reply || record.mentions?.length)) return
     await $.fs.write(path, JSON.stringify({ ...record, askedAt, mentions, reply }), { ifVersion: version })
   })
 }
@@ -152,7 +154,7 @@ export function bash(
   const pr = operation?.pr
   const url = pr?.action === 'created'
     ? pr.url?.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/) : undefined
-  const branch = created?.branch ?? operation?.push?.branch ?? operation?.commit?.branch
+  let branch = created?.branch ?? operation?.push?.branch ?? operation?.commit?.branch
   if (created?.scratch) {
     writer.scratch.add(created.branch)
     return
@@ -177,7 +179,10 @@ export function bash(
       return
     }
     if (!branch && !url) return
-    if (branch && await git($, directory, 'rev-parse', '--verify', '--quiet', 'refs/heads/' + branch) === undefined) return
+    if (branch && await git($, directory, 'rev-parse', '--verify', '--quiet', 'refs/heads/' + branch) === undefined) {
+      if (!url) return
+      branch = undefined
+    }
     const repo = url?.[1] ?? await origin($, directory)
     if (!repo) return
     const path = recordPath(root, 'prs', pane)

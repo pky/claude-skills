@@ -443,7 +443,8 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     if (!runtime.root || runtime.timer || e.agentId !== undefined) return next(e)
     const answer = parseAnswer(e.answer, false)
-    runtime.turn = e.isAborted || e.reason === 'aborted' || answer.reply || answer.question ? 'asking' : 'finished'
+    runtime.turn = e.isAborted || e.reason === 'aborted' || e.reason === 'error' ||
+      answer.reply || answer.question || answer.paused ? 'asking' : 'finished'
     runtime.startingText = undefined
     runtime.poll?.abort()
     const poll = new AbortController()
