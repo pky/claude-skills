@@ -18,6 +18,7 @@ description: Herdr の中（HERDR_ENV=1）で、このセッションを複数�
 ## 止まったワーカーの検知
 
 - 止まったかどうかと、もう報告したかどうかは、herdr の値で判定する。idle と done のワーカーは `completion_seq`、blocked のワーカーは `state_change_seq` を、下の「状態パネル」の `panel.json` にある同じ pane_id の `seq` と比べ、同じなら報告済みとして報告しない。`panel.json` かその pane_id の `seq` がなければ、まだ報告していないものとして扱う。報告しそびれるより、重ねて報告する方を選ぶ
+- 待機中の会話が自動で要約されても `completion_seq` は増える。`completion_seq` が `~/Documents/cos/inbox.json` の `compacted` にある同じ pane_id の値と同じなら、新しい完了ではない。`completion_seq` の代わりに、`inbox.json` の `items` で最後にある同じ pane_id の項目の `seq` を上の判定に使い、項目がなければ報告済みとして扱う
 - 返答の前に打った `herdr agent list` に、上の値の判定でまだ報告していない停止があれば、`herdr agent read <pane_id> --lines 40` で画面を読み、その返答に必ず下の「報告の形」で一緒に書く。`babysit-` で始まる見張り役の停止は、状態を聞かれたときだけ書く。状態を聞かれたら、報告済みでも利用者の番のものを「報告の形」で書き、なければ1行で「あなたの番はありません」と書く
 - 止まったワーカーは、下の hook の知らせで拾う。`herdr agent wait` をバックグラウンドで動かして待つことも、一定間隔で `herdr agent list` を打つ巡回もしない（ワーカーが途中で止まるたびに窓口が起き、token を使うため）
 - スキルを呼ばれた直後に、`herdr pane current --current` で取った自分の pane_id（`result.pane.pane_id`）で `herdr agent rename <自分の pane_id> chief-of-staff` を打ち、自分のエージェント名を `chief-of-staff` にする。herdr プラグインは、この名前のセッションにだけ状態パネルを出す。hook（`hooks/notify-chief.py`）は、この名前で窓口のペインを探し、ほかの Claude が完了したか返事待ちになったときに「herdr:chief-of-staff の知らせ: <pane_id> 完了」か「herdr:chief-of-staff の知らせ: <pane_id> 返事待ち」を窓口に送る。名前がほかのペインで使われていて失敗したら、窓口が2つになるので、そのペインの pane_id を添えて利用者に聞く
@@ -46,7 +47,7 @@ description: Herdr の中（HERDR_ENV=1）で、このセッションを複数�
 - 見つかったペインを次のように分ける
   - 使えるワーカー: `agent` が `claude` で、`agent_status` が `idle` か `done`。さらに `herdr agent read <pane_id> --lines 40` で画面を読み、最後の報告が完了で、質問や判断の依頼で終わっていないもの。次のワーカーは使わない
     - 画面の最後が質問か判断の依頼のワーカー（返事待ち。`/clear` や新しい依頼で、質問の文脈が消えるか、依頼が返事として入る）
-    - 完了をまだ報告していないワーカー（`completion_seq` の値が `panel.json` の `seq` と違う）。先に「報告の形」で報告する
+    - 完了をまだ報告していないワーカー（「止まったワーカーの検知」の判定に従う）。先に「報告の形」で報告する
     - `~/Documents/cos/inbox.json` の `items` に同じ pane_id の項目が残っているワーカー。`/clear` すると、利用者がまだ見ていない結果の本文が画面から消えるため。使いたいときは、結果を見てもらい、「見た」で項目が消えてから使う
     - 見張りを続けているワーカー。`herdr pane list` には `name` がないので、`herdr agent list` で同じ pane_id の `name` を見て、`babysit-` で始まるものと、画面に /loop や babysit の見張りが出ているものを外す
   - 使えるシェル: `agent` がなく、`herdr pane process-info --pane <pane_id>` の `foreground_processes` がシェル1つだけ（pid が `shell_pid` と同じ）

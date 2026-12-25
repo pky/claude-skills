@@ -2470,3 +2470,121 @@ test('太字の対は空行とコードフェンスをまたがず、行をま�
     { reply: false, text: '**完了: 図を作成' },
   ])
 })
+
+const idleNotice = '∷ Compacted while idle, before the prompt cache expired · turn off with "idleCompaction": false in settings.json'
+
+function setupIdle($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], initial?: Inbox) {
+  // 画面の末尾に自動で付く作業時間を除き、要約の位置をテストごとに指定する。
+  type Result = Awaited<ReturnType<import('claude-code').EngineInterface['process']['run']>>
+  let binary = '/bin/herdr'
+  const register = (name: string, handler: unknown, ...args: unknown[]) => {
+    if (name === 'env.get') {
+      const get = handler as (context: unknown, event: unknown) => { value: string | undefined }
+      return on('env.get', (context, event) => {
+        if (event.name === 'HERDR_BIN_PATH') return { value: binary }
+        return get(context, event)
+      })
+    }
+    if (name !== 'process.run') return Reflect.apply(on, undefined, [name, handler, ...args])
+    const run = handler as (context: unknown, event: unknown) => Promise<{ value: Result }>
+    return on('process.run', async (context, event) => {
+      const { value } = await run(context, event)
+      const stdout = value.stdout.replace('\n\n✻ Worked for 1m\n───\n❯ ', '\n───\n❯ ')
+      return { value: { ...value, stdout } }
+    })
+  }
+  const h = setup($, register as typeof on, initial)
+  return { ...h, setBinary: (path: string) => { binary = path } }
+}
+
+test('確認済みの完了は待機中の要約や窓口の再起動で戻さず次の完了を登録する', async ($, on) => {
+  const h = setupIdle($, on, { next: 2, seen: { [first]: 10, [second]: 20, 'wC:p3': 30 }, items: [item(1, first, 10)] })
+  const third = 'wC:p3'
+  h.agents.push(worker(third, 30))
+  await h.start()
+  await h.submit('1 見た')
+  expect(h.inbox()?.items).toEqual([])
+  const before = '⏺ 終わった: 図を作成\n\n✻ Worked for 1m\n\n'
+  h.screens.set(first, before + '※ recap: 図を作成\n  ⎿  Referenced file a.md\n\n' + idleNotice)
+  h.screens.set(second, before + idleNotice)
+  h.screens.set(third, before + idleNotice.replace(' · ', '\n  · ') + '\n' + ' '.repeat(30) + '案内')
+  h.agents[0] = worker(first, 11)
+  h.agents[1] = worker(second, 21)
+  h.agents[2] = worker(third, 31)
+  await h.clock.advance(5000)
+  const sequences = { [first]: 11, [second]: 21, [third]: 31 }
+  expect(h.inbox()).toMatchObject({ next: 2, items: [], seen: sequences, compacted: sequences })
+  const reads = h.reads.length
+  const lists = h.lists.length
+  h.setBinary('/bin/herdr-restarted')
+  await h.start()
+  expect(h.lists.length).toBeGreaterThan(lists)
+  expect(h.reads).toHaveLength(reads)
+  expect(h.inbox()?.items).toEqual([])
+  h.agents[0] = worker(first, 12)
+  h.screens.set(first, h.screens.get(first) + '\n\n❯ 続けて\n\n⏺ 終わった: 図を更新')
+  await h.clock.advance(5000)
+  expect(h.inbox()?.items).toMatchObject([{ pane: first, seq: 12, text: '図を更新', done: true }])
+})
+
+test('待機中の要約で未確認の項目の番号と応答と登録時刻と区分を維持する', async ($, on) => {
+  const h = setupIdle($, on)
+  h.screens.set(first, '⏺ 終わった: 図を作成')
+  h.screens.set(second, '⏺ 返事待ち: 確認しますか？')
+  await h.start()
+  const original = h.inbox()!.items
+  expect(original).toMatchObject([{ done: true }, { reply: true }])
+  h.agents[0] = worker(first, 11)
+  h.agents[1] = worker(second, 21)
+  h.screens.set(first, '⏺ 終わった: 図を作成\n\n' + idleNotice)
+  h.screens.set(second, '⏺ 返事待ち: 確認しますか？\n\n' + idleNotice)
+  await h.clock.advance(5000)
+  expect(h.inbox()?.items).toEqual(original)
+  expect(h.inbox()?.seen).toEqual({ [first]: 11, [second]: 21 })
+})
+
+test('要約前の未登録の完了を拾い画面と記録の途中停止を初回確認から60分保留する', async ($, on) => {
+  const h = setupIdle($, on)
+  const third = 'wC:p3'
+  const fourth = 'wC:p4'
+  const fifth = 'wC:p5'
+  h.agents.push(worker(third, 30), worker(fourth, 40), worker(fifth, 51))
+  h.agents[0] = worker(first, 11)
+  h.agents[1] = worker(second, 21)
+  h.screens.set(first, '⏺ 終わった: 図を作成\n\n✻ Worked for 1m\n  ⎿  Referenced file a.md\n\n' + idleNotice)
+  h.screens.set(second, '⏺ 終わった: 図を確認\n\n' + idleNotice)
+  const complete = record(second, now - 1000, '返事待ち: 確認しますか？', 20)
+  const pending = record(fourth, now, '作業中: 図を更新', 40)
+  const unnumbered = record(fifth, now - 15000, '終わった: 図を保存')
+  h.files.set(complete.path, complete.text)
+  h.files.set(pending.path, pending.text)
+  h.files.set(unnumbered.path, unnumbered.text)
+  h.screens.set(fifth, '⏺ 終わった: 図を確認\n\n' + idleNotice)
+  h.screens.set(third, '⏺ 作業中: 図を修正')
+  await h.start()
+  await h.clock.advance(60000)
+  h.agents[2] = worker(third, 31)
+  h.agents[3] = worker(fourth, 41)
+  h.screens.set(third, '⏺ 作業中: 図を修正\n\n' + idleNotice)
+  h.screens.set(fourth, '⏺ 作業中: 図を更新\n\n' + idleNotice)
+  await h.clock.advance(3535000)
+  expect(await h.draw('inline')).toContain('作業中2')
+  expect(h.inbox()?.items).toHaveLength(3)
+  expect(h.inbox()?.items).toContainEqual(expect.objectContaining({ pane: first, seq: 11, text: '図を作成', done: true }))
+  expect(h.inbox()?.items).toContainEqual(expect.objectContaining({ pane: second, seq: 21, text: '確認しますか？', reply: true }))
+  expect(h.inbox()?.items).toContainEqual(expect.objectContaining({ pane: fifth, seq: 51, text: '図を保存', done: true }))
+  await h.clock.advance(5000)
+  expect(h.inbox()?.items).toHaveLength(5)
+  expect(h.inbox()?.items).toContainEqual(expect.objectContaining({ pane: third, seq: 31, text: '止まったまま: 図を修正' }))
+  expect(h.inbox()?.items).toContainEqual(expect.objectContaining({ pane: fourth, seq: 41, text: '止まったまま: 図を更新' }))
+  expect(h.inbox()?.seen).toEqual({ [first]: 11, [second]: 21, [third]: 31, [fourth]: 41, [fifth]: 51 })
+})
+
+test('応答の最後に待機中の要約と同じ文があっても本文として登録する', async ($, on) => {
+  const h = setupIdle($, on)
+  h.screens.set(first, '⏺ ' + idleNotice)
+  h.screens.set(second, '⏺ 例\n\n  ' + idleNotice)
+  await h.start()
+  expect(h.inbox()?.items).toMatchObject([{ pane: first, text: idleNotice }, { pane: second, text: idleNotice }])
+  expect(h.inbox()).not.toHaveProperty('compacted')
+})
