@@ -102,7 +102,15 @@ class SimLeaseTests(unittest.TestCase):
         self.assertEqual([p.name for p in self.pool.parent.iterdir()], ["pool.txt"])
 
     def test_sync_keeps_commented_device_excluded(self):
-        content = f"# {UDIDS[0]} excluded\n{UDIDS[1]} kept\n"
+        for comment in ("# ", "  # ", "# 貸さない "):
+            with self.subTest(comment=comment):
+                content = f"{comment}{UDIDS[0]} excluded\n{UDIDS[1]} kept\n"
+                self.write_pool(content=content)
+                self.assert_success(self.run_cli("sync", self.write_list()))
+                self.assertEqual(self.pool.read_text(encoding="utf-8"), content)
+
+    def test_sync_keeps_listed_device_not_named_iphone(self):
+        content = f"{UDIDS[3]} manual\n{UDIDS[0]} a\n{UDIDS[1]} b\n"
         self.write_pool(content=content)
         self.assert_success(self.run_cli("sync", self.write_list()))
         self.assertEqual(self.pool.read_text(encoding="utf-8"), content)
