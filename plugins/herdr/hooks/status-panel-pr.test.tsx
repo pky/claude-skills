@@ -122,8 +122,8 @@ test('作業状況でPRの作成からマージまでを追い、次の依頼で
     }
     if (binary === 'gh') {
       if (noun === 'pr') {
-        if (e.argv.join(' ') !== 'gh pr view 12 -R example/app --json headRefOid') return result('', 1)
-        return result(JSON.stringify({ headRefOid: pr.headRefOid }))
+        if (e.argv.join(' ') !== 'gh pr view 12 --json headRefOid,url') return result('', 1)
+        return result(JSON.stringify({ headRefOid: pr.headRefOid, url: 'https://github.com/example/app/pull/12' }))
       }
       calls++
       const query = e.argv.join(' ')
