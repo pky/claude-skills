@@ -2,6 +2,7 @@ export type StatusRow = {
   repo: string
   name: string
   text: string
+  pr?: string
   inbox?: { key: string; n?: number; pane: string; sequences: number[]; dim: boolean }
 }
 
