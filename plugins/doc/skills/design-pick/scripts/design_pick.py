@@ -324,6 +324,8 @@ def read_plan(path):
             if action.strip() not in CHANGES or not note.strip():
                 problems.append(f"{label}: 「{name}」の扱いを「残す」「まとめる: まとめ先」「消す: 理由」で書く")
                 continue
+            if action.strip() == "消す" and name in current_controls & controls:
+                problems.append(f"{label}: 「{name}」は消すとあるのに断片にある")
             changes.append((action.strip(), name, note.strip()))
         layouts.append({"name": label, "aim": option["aim"], "html": output, "changes": changes})
     return plan, layouts, problems
@@ -475,7 +477,7 @@ def run_layouts(data, args):
                       for key in SAMPLE_KEYS}
         else:
             system = data["systems"][args.system]
-            look = system["name"]
+            look = f"{system['name']}（{data['retrieved']} 取得）"
             values = {}
             for key in SAMPLE_KEYS:
                 value, token, source = system["values"][key]
