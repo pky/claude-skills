@@ -138,6 +138,7 @@ class FragmentCheck(HTMLParser):
         self.output = []
         self.primaries = 0
         self.controls = []
+        self.label_has_input = False
 
     def report(self, message):
         self.problems.append(f"{self.getpos()[0]} 行目: {message}")
@@ -179,6 +180,10 @@ class FragmentCheck(HTMLParser):
                     self.report(f"class {unknown} は使えない")
         rebuilt = "".join(f' {name}="{html.escape(value or "")}"' for name, value in attrs)
         self.output.append(f"<{tag}{rebuilt}>")
+        if tag == "label":
+            self.label_has_input = False
+        if tag == "input" and "label" in self.open:
+            self.label_has_input = True
         if tag in ("button", "label") or (tag == "input" and "label" not in self.open):
             given = dict(attrs)
             fallback = given.get("aria-label") or given.get("placeholder") or given.get("value") or ""
@@ -196,11 +201,13 @@ class FragmentCheck(HTMLParser):
             return
         if not self.open or self.open.pop() != tag:
             self.report(f"</{tag}> の対応が合わない")
+        if tag == "label" and not self.label_has_input:
+            self.report("<label> は <input> を包む（input がなければ入力欄が消えても気づけない）")
         self.output.append(f"</{tag}>")
 
     def control_names(self):
         """ボタンと入力欄の名前。文字がなければ aria-label などを使う。"""
-        return [" ".join(" ".join(texts).split()) or fallback.strip() for fallback, texts in self.controls]
+        return [" ".join("".join(texts).split()) or fallback.strip() for fallback, texts in self.controls]
 
 
 def load():
