@@ -86,7 +86,8 @@ SCREEN_CSS = """
 .screen .list > li:first-child { border-top: 0; }
 .screen table { width: 100%; border-collapse: collapse; }
 .screen th, .screen td { text-align: left; padding: var(--space-2); border-bottom: 1px solid var(--border); }
-.screen th { font-size: var(--th-size); line-height: var(--th-line); font-weight: var(--th-weight);
+.screen tbody th { font-weight: 400; }
+.screen thead th { font-size: var(--th-size); line-height: var(--th-line); font-weight: var(--th-weight);
   color: var(--th-text); background: var(--th-bg); }
 """
 SAMPLE_KEYS = [key for key in KEYS if f"var(--{key})" in SCREEN_CSS]
