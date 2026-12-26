@@ -103,13 +103,34 @@ summary { cursor: pointer; }
 
 
 class FragmentCheck(HTMLParser):
+    """断片を検査し、許可した要素、属性、文字だけから HTML を組み立て直す。
+
+    ブラウザと HTMLParser で解釈が分かれる書き方を出力に残さないため、元の文字列は使わない。
+    """
+
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.problems = []
         self.open = []
+        self.output = []
 
     def report(self, message):
         self.problems.append(f"{self.getpos()[0]} 行目: {message}")
+
+    def handle_data(self, data):
+        self.output.append(html.escape(data))
+
+    def handle_comment(self, data):
+        self.report("コメントは使えない")
+
+    def handle_decl(self, decl):
+        self.report("宣言は使えない")
+
+    def handle_pi(self, data):
+        self.report("処理命令は使えない")
+
+    def unknown_decl(self, data):
+        self.report("宣言は使えない")
 
     def handle_starttag(self, tag, attrs):
         if tag not in TAGS:
@@ -120,6 +141,8 @@ class FragmentCheck(HTMLParser):
             elif name == "class":
                 for unknown in sorted(set((value or "").split()) - CLASSES):
                     self.report(f"class {unknown} は使えない")
+        rebuilt = "".join(f' {name}="{html.escape(value or "")}"' for name, value in attrs)
+        self.output.append(f"<{tag}{rebuilt}>")
         if tag not in VOID:
             self.open.append(tag)
 
@@ -133,6 +156,7 @@ class FragmentCheck(HTMLParser):
             return
         if not self.open or self.open.pop() != tag:
             self.report(f"</{tag}> の対応が合わない")
+        self.output.append(f"</{tag}>")
 
 
 def load():
@@ -157,7 +181,7 @@ def check_fragment(fragment):
         checker.problems.append(f"閉じていない要素: {', '.join(checker.open)}")
     if not fragment.strip():
         checker.problems.append("断片が空")
-    return checker.problems
+    return checker.problems, "".join(checker.output)
 
 
 def value_rows(system):
@@ -196,6 +220,7 @@ def render_samples(data, fragment, title, recommend, reason):
 <html lang="ja">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}のデザイン見本</title>
 <style>{PAGE_CSS}{SCREEN_CSS}</style>
@@ -246,8 +271,7 @@ def main():
         sys.stdout.write(render_spec(data, args.system))
         return 0
 
-    fragment = args.fragment.read_text(encoding="utf-8")
-    problems = check_fragment(fragment)
+    problems, fragment = check_fragment(args.fragment.read_text(encoding="utf-8"))
     if problems:
         for problem in problems:
             print(f"FAIL: {problem}", file=sys.stderr)
