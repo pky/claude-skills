@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""同じ画面を6つの公式デザインシステムで描いた見本と、選んだ1つのデザイン仕様を作る。
+
+使い方:
+  design_pick.py samples <画面の断片.html> <出力.html> --title <画面名> --recommend <id> --reason <理由>
+  design_pick.py spec <id>
+"""
+import argparse
+import html
+import json
+import sys
+from html.parser import HTMLParser
+from pathlib import Path
+
+DATA = Path(__file__).resolve().parent.parent / "assets" / "systems.json"
+
+GROUPS = [
+    ("文字", ["font", "title-size", "title-line", "title-weight", "heading-size", "heading-line",
+             "heading-weight", "body-size", "body-line", "caption-size", "caption-line",
+             "button-size", "button-weight"]),
+    ("間隔", ["space-1", "space-2", "space-3", "space-4", "space-5"]),
+    ("部品", ["button-height", "button-radius", "input-height", "input-radius", "card-radius"]),
+    ("色", ["primary", "on-primary", "page", "surface", "text", "text-sub", "border",
+           "input-border", "danger"]),
+]
+LABELS = {
+    "font": "書体",
+    "title-size": "画面の題の大きさ", "title-line": "画面の題の行の高さ", "title-weight": "画面の題の太さ",
+    "heading-size": "見出しの大きさ", "heading-line": "見出しの行の高さ", "heading-weight": "見出しの太さ",
+    "body-size": "本文の大きさ", "body-line": "本文の行の高さ",
+    "caption-size": "補足の大きさ", "caption-line": "補足の行の高さ",
+    "button-size": "ボタンの文字の大きさ", "button-weight": "ボタンの文字の太さ",
+    "space-1": "間隔 1", "space-2": "間隔 2", "space-3": "間隔 3", "space-4": "間隔 4", "space-5": "間隔 5",
+    "button-height": "ボタンの高さ", "button-radius": "ボタンの角丸",
+    "input-height": "入力欄の高さ", "input-radius": "入力欄の角丸", "card-radius": "カードの角丸",
+    "primary": "主ボタンの色", "on-primary": "主ボタンの文字の色", "page": "画面の背景",
+    "surface": "カードの背景", "text": "本文の色", "text-sub": "補足の色", "border": "区切り線",
+    "input-border": "入力欄の枠", "danger": "エラーの色",
+}
+KEYS = [key for _, keys in GROUPS for key in keys]
+
+# 見本の断片に書ける要素と class。ここにない見た目の指定は、値の混在になるので受け付けない。
+TAGS = {"div", "section", "header", "footer", "h1", "h2", "p", "span", "ul", "li", "label",
+        "input", "button", "table", "thead", "tbody", "tr", "th", "td"}
+CLASSES = {"stack", "row", "between", "grow", "card", "title", "heading", "body", "caption",
+           "primary", "secondary", "field", "list", "error", "number"}
+ATTRS = {"class", "type", "placeholder", "value", "checked", "disabled", "aria-label"}
+VOID = {"input"}
+
+SCREEN_CSS = """
+.screen { background: var(--page); color: var(--text); font-family: var(--font); padding: var(--space-3);
+  font-size: var(--body-size); line-height: var(--body-line); min-height: 100%; box-sizing: border-box; }
+.screen * { box-sizing: border-box; }
+.screen h1, .screen h2, .screen p, .screen ul { margin: 0; padding: 0; }
+.screen .stack { display: flex; flex-direction: column; gap: var(--space-3); }
+.screen .row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.screen .between { justify-content: space-between; }
+.screen .grow { flex: 1; min-width: 0; }
+.screen .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--card-radius);
+  padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); }
+.screen .title { font-size: var(--title-size); line-height: var(--title-line); font-weight: var(--title-weight); }
+.screen .heading { font-size: var(--heading-size); line-height: var(--heading-line); font-weight: var(--heading-weight); }
+.screen .number { font-size: var(--title-size); line-height: var(--title-line); font-weight: var(--title-weight);
+  font-variant-numeric: tabular-nums; }
+.screen .caption { font-size: var(--caption-size); line-height: var(--caption-line); color: var(--text-sub); }
+.screen .error { font-size: var(--caption-size); line-height: var(--caption-line); color: var(--danger); }
+.screen button { min-height: var(--button-height); padding: 0 var(--space-3); border-radius: var(--button-radius);
+  font: var(--button-weight) var(--button-size)/1.2 var(--font); border: 1px solid transparent; }
+.screen button.primary { background: var(--primary); color: var(--on-primary); }
+.screen button.secondary { background: transparent; color: var(--primary); border-color: var(--input-border); }
+.screen .field { display: flex; flex-direction: column; gap: var(--space-1); }
+.screen .field input { width: 100%; min-height: var(--input-height); padding: 0 var(--space-2);
+  border: 1px solid var(--input-border); border-radius: var(--input-radius); background: var(--surface);
+  color: var(--text); font: 400 var(--body-size)/1.2 var(--font); }
+.screen .field input::placeholder { color: var(--text-sub); opacity: 1; }
+.screen .list { list-style: none; }
+.screen .list > li { padding: var(--space-2) 0; border-top: 1px solid var(--border); }
+.screen .list > li:first-child { border-top: 0; }
+.screen table { width: 100%; border-collapse: collapse; }
+.screen th, .screen td { text-align: left; padding: var(--space-2); border-bottom: 1px solid var(--border); }
+.screen th { font-size: var(--caption-size); line-height: var(--caption-line); color: var(--text-sub); font-weight: 400; }
+"""
+
+PAGE_CSS = """
+:root { color-scheme: light; }
+body { margin: 0; background: #ececec; color: #1c1c1c; font: 16px/1.6 system-ui, sans-serif; }
+main { max-width: 1440px; margin: 0 auto; padding: 40px 24px 64px; }
+.page-title { font-size: 28px; line-height: 1.4; margin: 0 0 8px; }
+.pick { margin: 0 0 40px; }
+.samples { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 384px), 1fr)); gap: 40px 24px; }
+.sample { display: flex; flex-direction: column; min-width: 0; }
+.sample-name { font-size: 16px; line-height: 24px; margin: 0; }
+.mark { font-weight: 400; background: #1c1c1c; color: #fff; padding: 0 8px; margin-left: 8px; font-size: 14px; }
+.fits { margin: 0 0 8px; font-size: 14px; color: #555; }
+.frame { flex: 1; border: 1px solid #c4c4c4; overflow: auto; }
+details { font-size: 14px; margin-top: 8px; }
+summary { cursor: pointer; }
+.values { width: 100%; border-collapse: collapse; background: #fff; }
+.values th, .values td { text-align: left; font-weight: 400; padding: 4px 8px; border-bottom: 1px solid #ddd;
+  vertical-align: top; overflow-wrap: anywhere; }
+.unknown { color: #a11; }
+"""
+
+
+class FragmentCheck(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.problems = []
+        self.open = []
+
+    def report(self, message):
+        self.problems.append(f"{self.getpos()[0]} 行目: {message}")
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in TAGS:
+            self.report(f"<{tag}> は使えない")
+        for name, value in attrs:
+            if name not in ATTRS:
+                self.report(f"属性 {name} は使えない")
+            elif name == "class":
+                for unknown in sorted(set((value or "").split()) - CLASSES):
+                    self.report(f"class {unknown} は使えない")
+        if tag not in VOID:
+            self.open.append(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag not in VOID:
+            self.report(f"<{tag}/> は閉じタグを別に書く")
+
+    def handle_endtag(self, tag):
+        if tag in VOID:
+            return
+        if not self.open or self.open.pop() != tag:
+            self.report(f"</{tag}> の対応が合わない")
+
+
+def load():
+    data = json.loads(DATA.read_text(encoding="utf-8"))
+    if sorted(data["order"]) != sorted(data["systems"]):
+        raise ValueError("order と systems の id が一致しない")
+    for system_id, system in data["systems"].items():
+        if set(system["values"]) != set(KEYS):
+            diff = sorted(set(system["values"]) ^ set(KEYS))
+            raise ValueError(f"{system_id} の値の過不足: {', '.join(diff)}")
+        for key, (_, _, source) in system["values"].items():
+            if source is not None and source not in system["sources"]:
+                raise ValueError(f"{system_id} の {key} の出典 {source} がない")
+    return data
+
+
+def check_fragment(fragment):
+    checker = FragmentCheck()
+    checker.feed(fragment)
+    checker.close()
+    if checker.open:
+        checker.problems.append(f"閉じていない要素: {', '.join(checker.open)}")
+    if not fragment.strip():
+        checker.problems.append("断片が空")
+    return checker.problems
+
+
+def value_rows(system):
+    rows = []
+    for key in KEYS:
+        value, token, source = system["values"][key]
+        if source is None:
+            origin = f'<span class="unknown">未確認（仮の値）</span> {html.escape(token)}'
+        else:
+            origin = f'<a href="{html.escape(system["sources"][source])}">{html.escape(token)}</a>'
+        rows.append(f"<tr><th>{LABELS[key]}</th><td>{html.escape(value)}</td><td>{origin}</td></tr>")
+    return "\n".join(rows)
+
+
+def render_samples(data, fragment, title, recommend, reason):
+    samples = []
+    for system_id in data["order"]:
+        system = data["systems"][system_id]
+        style = "; ".join(f"--{key}: {system['values'][key][0]}" for key in KEYS)
+        unknown = sum(1 for key in KEYS if system["values"][key][2] is None)
+        mark = '<span class="mark">推奨</span>' if system_id == recommend else ""
+        samples.append(f"""<section class="sample" data-system="{system_id}">
+<h2 class="sample-name">{html.escape(system['name'])}{mark}</h2>
+<p class="fits">向く画面: {html.escape(system['fits'])}</p>
+<div class="frame"><div class="screen" style="{html.escape(style)}">
+{fragment}
+</div></div>
+<details><summary>使った値と出典（{len(KEYS)} 件、うち未確認 {unknown} 件）</summary>
+<table class="values">
+{value_rows(system)}
+</table>
+<p><a href="{html.escape(system['home'])}">公式ページ</a></p></details>
+</section>""")
+    name = html.escape(data["systems"][recommend]["name"])
+    return f"""<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)}のデザイン見本</title>
+<style>{PAGE_CSS}{SCREEN_CSS}</style>
+</head>
+<body>
+<main>
+<h1 class="page-title">推奨: {name}</h1>
+<p class="pick">{html.escape(reason)}<br>{html.escape(title)}を、同じ文言のまま6つの値で描いた見本。値の取得日 <time datetime="{data['retrieved']}">{data['retrieved']}</time></p>
+<div class="samples">
+{chr(10).join(samples)}
+</div>
+</main>
+</body>
+</html>
+"""
+
+
+def render_spec(data, system_id):
+    system = data["systems"][system_id]
+    lines = [f"# デザイン仕様: {system['name']}", "",
+             f"- 公式ページ: {system['home']}",
+             f"- 値の取得日: {data['retrieved']}",
+             "- ここにない値を使うときは公式ページから取る。ほかのデザインシステムの値を混ぜない"]
+    for group, keys in GROUPS:
+        lines += ["", f"## {group}"]
+        for key in keys:
+            value, token, source = system["values"][key]
+            origin = "未確認（仮の値）" if source is None else system["sources"][source]
+            lines.append(f"- {LABELS[key]}: {value}（{token}、{origin}）")
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    data = load()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    samples = commands.add_parser("samples")
+    samples.add_argument("fragment", type=Path)
+    samples.add_argument("output", type=Path)
+    samples.add_argument("--title", required=True)
+    samples.add_argument("--recommend", required=True, choices=data["order"])
+    samples.add_argument("--reason", required=True)
+    spec = commands.add_parser("spec")
+    spec.add_argument("system", choices=data["order"])
+    args = parser.parse_args()
+
+    if args.command == "spec":
+        sys.stdout.write(render_spec(data, args.system))
+        return 0
+
+    fragment = args.fragment.read_text(encoding="utf-8")
+    problems = check_fragment(fragment)
+    if problems:
+        for problem in problems:
+            print(f"FAIL: {problem}", file=sys.stderr)
+        return 1
+    args.output.write_text(
+        render_samples(data, fragment, args.title, args.recommend, args.reason), encoding="utf-8")
+    print(f"PASS: {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
