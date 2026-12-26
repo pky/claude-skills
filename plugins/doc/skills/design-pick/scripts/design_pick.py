@@ -52,6 +52,7 @@ SCREEN_CSS = """
   font-size: var(--body-size); line-height: var(--body-line); min-height: 100%; box-sizing: border-box; }
 .screen * { box-sizing: border-box; }
 .screen h1, .screen h2, .screen p, .screen ul { margin: 0; padding: 0; }
+.screen h1, .screen h2 { font: inherit; }
 .screen .stack { display: flex; flex-direction: column; gap: var(--space-3); }
 .screen .row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .screen .between { justify-content: space-between; }
@@ -69,10 +70,11 @@ SCREEN_CSS = """
 .screen button.primary { background: var(--primary); color: var(--on-primary); }
 .screen button.secondary { background: transparent; color: var(--primary); border-color: var(--input-border); }
 .screen .field { display: flex; flex-direction: column; gap: var(--space-1); }
-.screen .field input { width: 100%; min-height: var(--input-height); padding: 0 var(--space-2);
+.screen input:not([type="checkbox"], [type="radio"]) { width: 100%; min-height: var(--input-height); padding: 0 var(--space-2);
   border: 1px solid var(--input-border); border-radius: var(--input-radius); background: var(--surface);
   color: var(--text); font: 400 var(--body-size)/1.2 var(--font); }
-.screen .field input::placeholder { color: var(--text-sub); opacity: 1; }
+.screen input[type="checkbox"], .screen input[type="radio"] { accent-color: var(--primary); align-self: flex-start; }
+.screen input::placeholder { color: var(--text-sub); opacity: 1; }
 .screen .list { list-style: none; }
 .screen .list > li { padding: var(--space-2) 0; border-top: 1px solid var(--border); }
 .screen .list > li:first-child { border-top: 0; }
@@ -113,6 +115,7 @@ class FragmentCheck(HTMLParser):
         self.problems = []
         self.open = []
         self.output = []
+        self.primaries = 0
 
     def report(self, message):
         self.problems.append(f"{self.getpos()[0]} 行目: {message}")
@@ -139,6 +142,7 @@ class FragmentCheck(HTMLParser):
             if name not in ATTRS:
                 self.report(f"属性 {name} は使えない")
             elif name == "class":
+                self.primaries += "primary" in (value or "").split()
                 for unknown in sorted(set((value or "").split()) - CLASSES):
                     self.report(f"class {unknown} は使えない")
         rebuilt = "".join(f' {name}="{html.escape(value or "")}"' for name, value in attrs)
@@ -179,6 +183,8 @@ def check_fragment(fragment):
     checker.close()
     if checker.open:
         checker.problems.append(f"閉じていない要素: {', '.join(checker.open)}")
+    if checker.primaries > 1:
+        checker.problems.append(f"primary は1つにする（今は {checker.primaries}）")
     if not fragment.strip():
         checker.problems.append("断片が空")
     return checker.problems, "".join(checker.output)
@@ -228,7 +234,7 @@ def render_samples(data, fragment, title, recommend, reason):
 <body>
 <main>
 <h1 class="page-title">推奨: {name}</h1>
-<p class="pick">{html.escape(reason)}<br>{html.escape(title)}を、同じ文言のまま6つの値で描いた見本。値の取得日 <time datetime="{data['retrieved']}">{data['retrieved']}</time></p>
+<p class="pick">{html.escape(reason)}<br>{html.escape(title)}を、同じ文言のまま6つの値で描いた見本。値の取得日 <time datetime="{data['retrieved']}">{data['retrieved']}</time><br>書体は読み込まないため、この端末にない書体は別の書体で表示される</p>
 <div class="samples">
 {chr(10).join(samples)}
 </div>
@@ -263,6 +269,7 @@ def main():
     samples.add_argument("--title", required=True)
     samples.add_argument("--recommend", required=True, choices=data["order"])
     samples.add_argument("--reason", required=True)
+    samples.add_argument("--overwrite", action="store_true", help="同じ名前の見本を作り直す")
     spec = commands.add_parser("spec")
     spec.add_argument("system", choices=data["order"])
     args = parser.parse_args()
@@ -276,8 +283,13 @@ def main():
         for problem in problems:
             print(f"FAIL: {problem}", file=sys.stderr)
         return 1
-    args.output.write_text(
-        render_samples(data, fragment, args.title, args.recommend, args.reason), encoding="utf-8")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with args.output.open("w" if args.overwrite else "x", encoding="utf-8") as output:
+            output.write(render_samples(data, fragment, args.title, args.recommend, args.reason))
+    except FileExistsError:
+        print(f"FAIL: 同じ名前のファイルがある: {args.output}", file=sys.stderr)
+        return 1
     print(f"PASS: {args.output}")
     return 0
 
