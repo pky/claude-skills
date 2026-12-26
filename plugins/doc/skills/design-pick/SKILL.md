@@ -23,7 +23,7 @@ description: 新しい画面を作る前に、参考にする公式デザイン�
   - 要素: div section header footer h1 h2 p span ul li label input button table thead tbody tr th td
   - 配置: `stack`（縦に並べる） `row`（横に並べる） `between`（両端に寄せる） `grow`（余りを埋める）
   - 文字: `title`（画面の題） `heading` `body` `caption` `number`（大きな数字） `error`
-  - 部品: `card` `field`（label と input を包む） `list`（ul に付ける） `primary` `secondary`（button に付ける）
+  - 部品: `card` `field`（label と input を包む） `list`（ul に付ける） `primary` `secondary`（button にはどちらかを必ず付ける）
 
 ```html
 <div class="stack">

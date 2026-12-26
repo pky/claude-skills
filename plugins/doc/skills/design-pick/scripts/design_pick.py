@@ -22,6 +22,8 @@ GROUPS = [
     ("部品", ["button-height", "button-radius", "input-height", "input-radius", "card-radius"]),
     ("色", ["primary", "on-primary", "page", "surface", "text", "text-sub", "border",
            "input-border", "danger"]),
+    ("副ボタン", ["secondary-bg", "secondary-text", "secondary-border"]),
+    ("表の見出し", ["th-size", "th-line", "th-weight", "th-text", "th-bg"]),
 ]
 LABELS = {
     "font": "書体",
@@ -36,6 +38,9 @@ LABELS = {
     "primary": "主ボタンの色", "on-primary": "主ボタンの文字の色", "page": "画面の背景",
     "surface": "カードの背景", "text": "本文の色", "text-sub": "補足の色", "border": "区切り線",
     "input-border": "入力欄の枠", "danger": "エラーの色",
+    "secondary-bg": "副ボタンの背景", "secondary-text": "副ボタンの文字の色", "secondary-border": "副ボタンの枠",
+    "th-size": "表の見出しの大きさ", "th-line": "表の見出しの行の高さ", "th-weight": "表の見出しの太さ",
+    "th-text": "表の見出しの色", "th-bg": "表の見出しの背景",
 }
 KEYS = [key for _, keys in GROUPS for key in keys]
 
@@ -68,7 +73,8 @@ SCREEN_CSS = """
 .screen button { min-height: var(--button-height); padding: 0 var(--space-3); border-radius: var(--button-radius);
   font: var(--button-weight) var(--button-size)/1.2 var(--font); border: 1px solid transparent; }
 .screen button.primary { background: var(--primary); color: var(--on-primary); }
-.screen button.secondary { background: transparent; color: var(--primary); border-color: var(--input-border); }
+.screen button.secondary { background: var(--secondary-bg); color: var(--secondary-text);
+  border-color: var(--secondary-border); }
 .screen .field { display: flex; flex-direction: column; gap: var(--space-1); }
 .screen input:not([type="checkbox"], [type="radio"]) { width: 100%; min-height: var(--input-height); padding: 0 var(--space-2);
   border: 1px solid var(--input-border); border-radius: var(--input-radius); background: var(--surface);
@@ -80,8 +86,10 @@ SCREEN_CSS = """
 .screen .list > li:first-child { border-top: 0; }
 .screen table { width: 100%; border-collapse: collapse; }
 .screen th, .screen td { text-align: left; padding: var(--space-2); border-bottom: 1px solid var(--border); }
-.screen th { font-size: var(--caption-size); line-height: var(--caption-line); color: var(--text-sub); font-weight: 400; }
+.screen th { font-size: var(--th-size); line-height: var(--th-line); font-weight: var(--th-weight);
+  color: var(--th-text); background: var(--th-bg); }
 """
+SAMPLE_KEYS = [key for key in KEYS if f"var(--{key})" in SCREEN_CSS]
 
 PAGE_CSS = """
 :root { color-scheme: light; }
@@ -138,6 +146,14 @@ class FragmentCheck(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag not in TAGS:
             self.report(f"<{tag}> は使えない")
+        # ブラウザが外側を先に閉じ、続きが見本の枠の外に出る入れ子
+        if tag == "button" and "button" in self.open:
+            self.report("<button> の中に <button> は置けない")
+        if tag == "li" and [t for t in self.open if t in ("ul", "li")][-1:] == ["li"]:
+            self.report("<li> の中の <li> は <ul> で包む")
+        classes = (dict(attrs).get("class") or "").split()
+        if tag == "button" and not {"primary", "secondary"} & set(classes):
+            self.report("<button> には primary か secondary を付ける")
         for name, value in attrs:
             if name not in ATTRS:
                 self.report(f"属性 {name} は使えない")
@@ -180,6 +196,8 @@ def load():
 def check_fragment(fragment):
     checker = FragmentCheck()
     checker.feed(fragment)
+    if "<" in checker.rawdata:
+        checker.report("タグが途中で切れている")
     checker.close()
     if checker.open:
         checker.problems.append(f"閉じていない要素: {', '.join(checker.open)}")
@@ -192,7 +210,7 @@ def check_fragment(fragment):
 
 def value_rows(system):
     rows = []
-    for key in KEYS:
+    for key in SAMPLE_KEYS:
         value, token, source = system["values"][key]
         if source is None:
             origin = f'<span class="unknown">未確認（仮の値）</span> {html.escape(token)}'
@@ -206,8 +224,8 @@ def render_samples(data, fragment, title, recommend, reason):
     samples = []
     for system_id in data["order"]:
         system = data["systems"][system_id]
-        style = "; ".join(f"--{key}: {system['values'][key][0]}" for key in KEYS)
-        unknown = sum(1 for key in KEYS if system["values"][key][2] is None)
+        style = "; ".join(f"--{key}: {system['values'][key][0]}" for key in SAMPLE_KEYS)
+        unknown = sum(1 for key in SAMPLE_KEYS if system["values"][key][2] is None)
         mark = '<span class="mark">推奨</span>' if system_id == recommend else ""
         samples.append(f"""<section class="sample" data-system="{system_id}">
 <h2 class="sample-name">{html.escape(system['name'])}{mark}</h2>
@@ -215,7 +233,7 @@ def render_samples(data, fragment, title, recommend, reason):
 <div class="frame"><div class="screen" style="{html.escape(style)}">
 {fragment}
 </div></div>
-<details><summary>使った値と出典（{len(KEYS)} 件、うち未確認 {unknown} 件）</summary>
+<details><summary>使った値と出典（{len(SAMPLE_KEYS)} 件、うち未確認 {unknown} 件）</summary>
 <table class="values">
 {value_rows(system)}
 </table>
@@ -234,7 +252,7 @@ def render_samples(data, fragment, title, recommend, reason):
 <body>
 <main>
 <h1 class="page-title">推奨: {name}</h1>
-<p class="pick">{html.escape(reason)}<br>{html.escape(title)}を、同じ文言のまま6つの値で描いた見本。値の取得日 <time datetime="{data['retrieved']}">{data['retrieved']}</time><br>書体は読み込まないため、この端末にない書体は別の書体で表示される</p>
+<p class="pick">{html.escape(reason)}<br>{html.escape(title)}を、同じ文言のまま6つの値で描いた見本。値の取得日 <time datetime="{data['retrieved']}">{data['retrieved']}</time><br>書体は読み込まないため、この端末にない書体は別の書体で表示される<br>「使った値と出典」にない見た目（枠線の有無と太さ、部品の中の余白、表の本文など）は6つ共通の簡略表示で、公式の部品とは違う</p>
 <div class="samples">
 {chr(10).join(samples)}
 </div>
@@ -282,6 +300,10 @@ def main():
     if problems:
         for problem in problems:
             print(f"FAIL: {problem}", file=sys.stderr)
+        return 1
+    if args.overwrite and args.output.exists() and \
+            'class="sample" data-system="' not in args.output.read_text(encoding="utf-8", errors="replace"):
+        print(f"FAIL: 見本ではないファイルは上書きしない: {args.output}", file=sys.stderr)
         return 1
     args.output.parent.mkdir(parents=True, exist_ok=True)
     try:

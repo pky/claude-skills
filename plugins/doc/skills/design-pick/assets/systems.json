@@ -43,7 +43,15 @@
         "text-sub": ["#6c6c70", "systemGray（コントラストを上げる設定のライト）", "color"],
         "border": ["#d1d1d6", "systemGray4（ライト）", "color"],
         "input-border": ["#d1d1d6", "systemGray4（ライト）", "color"],
-        "danger": ["#e9152d", "Red（コントラストを上げる設定のライト）", "color"]
+        "danger": ["#e9152d", "Red（コントラストを上げる設定のライト）", "color"],
+        "secondary-bg": ["transparent", "iOS の数値なし", null],
+        "secondary-text": ["#0088ff", "iOS の数値なし", null],
+        "secondary-border": ["#d1d1d6", "iOS の数値なし", null],
+        "th-size": ["13px", "表の見出しの数値なし", null],
+        "th-line": ["18px", "表の見出しの数値なし", null],
+        "th-weight": ["400", "表の見出しの数値なし", null],
+        "th-text": ["#6c6c70", "表の見出しの数値なし", null],
+        "th-bg": ["transparent", "表の見出しの数値なし", null]
       }
     },
     "material": {
@@ -56,6 +64,8 @@
         "color": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-sys-color.scss",
         "shape": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-sys-shape.scss",
         "button": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-filled-button.scss",
+        "outlined": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-outlined-button.scss",
+        "table": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-data-table.scss",
         "field": "https://github.com/material-components/material-web/blob/main/tokens/versions/v0_192/_md-comp-outlined-text-field.scss",
         "card": "https://m3.material.io/components/cards/specs",
         "space": "https://m3.material.io/styles/spacing/overview"
@@ -92,7 +102,15 @@
         "text-sub": ["#49454f", "on-surface-variant（neutral-variant30）", "color"],
         "border": ["#cac4d0", "outline-variant（neutral-variant80）", "color"],
         "input-border": ["#79747e", "outline（neutral-variant50）", "color"],
-        "danger": ["#b3261e", "error（error40）", "color"]
+        "danger": ["#b3261e", "error（error40）", "color"],
+        "secondary-bg": ["transparent", "outlined-button（背景の指定なし）", "outlined"],
+        "secondary-text": ["#6750a4", "outlined-button の label-text-color（primary）", "outlined"],
+        "secondary-border": ["#79747e", "outlined-button の outline-color（outline）", "outlined"],
+        "th-size": ["14px", "header-headline-size（title-small）", "table"],
+        "th-line": ["20px", "header-headline-line-height（title-small）", "table"],
+        "th-weight": ["500", "header-headline-weight（title-small）", "table"],
+        "th-text": ["#49454f", "header-headline-color（on-surface-variant）", "table"],
+        "th-bg": ["#fef7ff", "header-container-color（surface）", "table"]
       }
     },
     "ant": {
@@ -102,7 +120,8 @@
       "sources": {
         "theme": "https://ant.design/docs/react/customize-theme",
         "seed": "https://github.com/ant-design/ant-design/blob/master/components/theme/themes/seed.ts",
-        "button": "https://github.com/ant-design/ant-design/blob/master/components/button/style/token.ts"
+        "button": "https://github.com/ant-design/ant-design/blob/master/components/button/style/token.ts",
+        "table": "https://github.com/ant-design/ant-design/blob/master/components/table/style/index.ts"
       },
       "values": {
         "font": ["-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans', sans-serif", "fontFamily", "seed"],
@@ -136,7 +155,15 @@
         "text-sub": ["rgba(0, 0, 0, 0.65)", "colorTextSecondary", "theme"],
         "border": ["#f0f0f0", "colorBorderSecondary", "theme"],
         "input-border": ["#d9d9d9", "colorBorder", "theme"],
-        "danger": ["#ff4d4f", "colorError", "theme"]
+        "danger": ["#ff4d4f", "colorError", "theme"],
+        "secondary-bg": ["#ffffff", "defaultBg（colorBgContainer）", "button"],
+        "secondary-text": ["rgba(0, 0, 0, 0.88)", "defaultColor（colorText）", "button"],
+        "secondary-border": ["#d9d9d9", "defaultBorderColor（colorBorder）", "button"],
+        "th-size": ["14px", "cellFontSize（fontSize）", "table"],
+        "th-line": ["22px", "lineHeight（1.571 倍）", "theme"],
+        "th-weight": ["600", "fontWeightStrong", "table"],
+        "th-text": ["rgba(0, 0, 0, 0.88)", "headerColor（colorTextHeading）", "table"],
+        "th-bg": ["#fafafa", "headerBg（colorFillAlter を白に重ねた色）", "table"]
       }
     },
     "fluent": {
@@ -151,7 +178,10 @@
         "brand": "https://github.com/microsoft/fluentui/blob/master/packages/tokens/src/global/brandColors.ts",
         "button": "https://github.com/microsoft/fluentui/blob/master/packages/react-components/react-button/library/src/components/Button/useButtonStyles.styles.ts",
         "input": "https://github.com/microsoft/fluentui/blob/master/packages/react-components/react-input/library/src/components/Input/useInputStyles.styles.ts",
-        "card": "https://github.com/microsoft/fluentui/blob/master/packages/react-components/react-card/library/src/components/Card/useCardStyles.styles.ts"
+        "card": "https://github.com/microsoft/fluentui/blob/master/packages/react-components/react-card/library/src/components/Card/useCardStyles.styles.ts",
+        "table": "https://github.com/microsoft/fluentui/blob/master/packages/react-components/react-table/library/src/components/Table/useTableStyles.styles.ts",
+        "tr": "https://github.com/microsoft/fluentui/blob/master/packages/react-components/react-table/library/src/components/TableRow/useTableRowStyles.styles.ts",
+        "th": "https://github.com/microsoft/fluentui/blob/master/packages/react-components/react-table/library/src/components/TableHeaderCell/useTableHeaderCellStyles.styles.ts"
       },
       "values": {
         "font": ["'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, 'Helvetica Neue', sans-serif", "fontFamilyBase", "font"],
@@ -185,7 +215,15 @@
         "text-sub": ["#616161", "colorNeutralForeground3", "color"],
         "border": ["#e0e0e0", "colorNeutralStroke2", "color"],
         "input-border": ["#d1d1d1", "colorNeutralStroke1", "color"],
-        "danger": ["#b10e1c", "赤の割り当てなし", null]
+        "danger": ["#b10e1c", "赤の割り当てなし", null],
+        "secondary-bg": ["#ffffff", "colorNeutralBackground1", "button"],
+        "secondary-text": ["#242424", "colorNeutralForeground1", "button"],
+        "secondary-border": ["#d1d1d1", "colorNeutralStroke1", "button"],
+        "th-size": ["14px", "指定なし（本文の body1 のまま）", "th"],
+        "th-line": ["20px", "指定なし（本文の body1 のまま）", "th"],
+        "th-weight": ["400", "fontWeightRegular", "th"],
+        "th-text": ["#242424", "colorNeutralForeground1", "tr"],
+        "th-bg": ["transparent", "colorSubtleBackground", "table"]
       }
     },
     "carbon": {
@@ -199,7 +237,10 @@
         "color": "https://github.com/carbon-design-system/carbon/blob/main/packages/themes/src/v10/white.ts",
         "button": "https://github.com/carbon-design-system/carbon/blob/main/packages/styles/scss/components/button/_vars.scss",
         "input": "https://github.com/carbon-design-system/carbon/blob/main/packages/styles/scss/components/text-input/_text-input.scss",
-        "tile": "https://github.com/carbon-design-system/carbon/blob/main/packages/styles/scss/components/tile/_tile.scss"
+        "tile": "https://github.com/carbon-design-system/carbon/blob/main/packages/styles/scss/components/tile/_tile.scss",
+        "secondary": "https://unpkg.com/@carbon/themes/js/generated/component-tokens/button.js",
+        "theme": "https://github.com/carbon-design-system/carbon/blob/main/packages/styles/scss/components/button/_button.scss",
+        "table": "https://github.com/carbon-design-system/carbon/blob/main/packages/styles/scss/components/data-table/_data-table.scss"
       },
       "values": {
         "font": ["'IBM Plex Sans', 'IBM Plex Sans JP', system-ui, -apple-system, sans-serif", "IBM Plex Sans", "face"],
@@ -233,7 +274,15 @@
         "text-sub": ["#525252", "text-secondary（gray 70）", "color"],
         "border": ["#e0e0e0", "border-subtle（gray 20）", "color"],
         "input-border": ["#8d8d8d", "border-strong（gray 50）", "color"],
-        "danger": ["#da1e28", "text-error（red 60）", "color"]
+        "danger": ["#da1e28", "text-error（red 60）", "color"],
+        "secondary-bg": ["#393939", "button-secondary（gray 80）", "secondary"],
+        "secondary-text": ["#ffffff", "text-on-color", "theme"],
+        "secondary-border": ["transparent", "btn--secondary の枠", "theme"],
+        "th-size": ["14px", "heading-compact-01", "type"],
+        "th-line": ["18px", "heading-compact-01（1.286 倍）", "type"],
+        "th-weight": ["600", "heading-compact-01", "type"],
+        "th-text": ["#161616", "text-primary（gray 100）", "table"],
+        "th-bg": ["#e0e0e0", "layer-accent（gray 20）", "table"]
       }
     },
     "atlassian": {
@@ -245,16 +294,18 @@
         "space": "https://atlassian.design/foundations/spacing",
         "tokens": "https://atlassian.design/components/tokens/all-tokens",
         "color": "https://unpkg.com/@atlaskit/tokens/dist/esm/artifacts/themes/atlassian-light.js",
-        "button": "https://unpkg.com/@atlaskit/button/dist/esm/new-button/variants/shared/button-base.compiled.css"
+        "button": "https://unpkg.com/@atlaskit/button/dist/esm/new-button/variants/shared/button-base.compiled.css",
+        "weight": "https://unpkg.com/@atlaskit/tokens/dist/esm/artifacts/themes/atlassian-typography.js",
+        "table": "https://unpkg.com/@atlaskit/dynamic-table/dist/esm/styled/head-cell.compiled.css"
       },
       "values": {
         "font": ["'Atlassian Sans', ui-sans-serif, -apple-system, BlinkMacSystemFont, sans-serif", "Atlassian Sans", "type"],
         "title-size": ["24px", "font.heading.large", "type"],
         "title-line": ["28px", "font.heading.large", "type"],
-        "title-weight": ["700", "font.heading.large（Bold）", "type"],
+        "title-weight": ["653", "font.heading.large", "weight"],
         "heading-size": ["16px", "font.heading.small", "type"],
         "heading-line": ["20px", "font.heading.small", "type"],
-        "heading-weight": ["700", "font.heading.small（Bold）", "type"],
+        "heading-weight": ["653", "font.heading.small", "weight"],
         "body-size": ["14px", "font.body", "type"],
         "body-line": ["20px", "font.body", "type"],
         "caption-size": ["12px", "font.body.small", "type"],
@@ -279,7 +330,15 @@
         "text-sub": ["#505258", "color.text.subtle", "color"],
         "border": ["#0b120e24", "color.border", "color"],
         "input-border": ["#8c8f97", "color.border.input", "color"],
-        "danger": ["#ae2e24", "color.text.danger", "color"]
+        "danger": ["#ae2e24", "color.text.danger", "color"],
+        "secondary-bg": ["transparent", "color.background.neutral.subtle", "button"],
+        "secondary-text": ["#505258", "color.text.subtle", "button"],
+        "secondary-border": ["#0b120e24", "color.border", "button"],
+        "th-size": ["12px", "font.body.small", "table"],
+        "th-line": ["16px", "font.body.small", "table"],
+        "th-weight": ["653", "font.weight.bold", "table"],
+        "th-text": ["#505258", "color.text.subtle", "table"],
+        "th-bg": ["transparent", "背景の指定なし", "table"]
       }
     }
   }
