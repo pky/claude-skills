@@ -48,7 +48,7 @@
     {
       "name": "doc",
       "source": "./plugins/doc",
-      "description": "ドキュメントや手順書を、目次と図の入った1枚の HTML で作る（html-doc）。Markdown やテキストの表記を JTF 日本語標準スタイルガイドで検査する（hyoki）。公式デザインシステム6つの見本を見比べて、参考にする1つを選ぶ（design-pick）。"
+      "description": "ドキュメントや手順書を、目次と図の入った1枚の HTML で作る（html-doc）。Markdown やテキストの表記を JTF 日本語標準スタイルガイドで検査する（hyoki）。公式デザインシステム6つの見本を見比べて、参考にする1つを選ぶ。既存の画面の作り直しでは、構成の案も見比べる（design-pick）。"
     },
     {
       "name": "share",

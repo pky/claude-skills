@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""同じ画面を6つの公式デザインシステムで描いた見本と、選んだ1つのデザイン仕様を作る。
+"""画面の構成案を並べた見本、同じ画面を6つの公式デザインシステムで描いた見本、選んだ1つのデザイン仕様を作る。
 
 使い方:
+  design_pick.py layouts <構成案.json> <出力.html> (--system <id> | --values <値.json>)
   design_pick.py samples <画面の断片.html> <出力.html> --title <画面名> --recommend <id> --reason <理由>
   design_pick.py spec <id>
 """
@@ -51,6 +52,13 @@ CLASSES = {"stack", "row", "between", "grow", "card", "title", "heading", "body"
            "primary", "secondary", "field", "list", "error", "number"}
 ATTRS = {"class", "type", "placeholder", "value", "checked", "disabled", "aria-label"}
 VOID = {"input"}
+
+CURRENT = "今の構成"
+KINDS = ("情報", "操作", "状態")
+KEEP = "残す"
+CHANGES = ("まとめる", "消す")
+SAMPLE_MARK = 'class="sample" data-system="'
+LAYOUT_MARK = 'class="sample" data-layout="'
 
 SCREEN_CSS = """
 .screen { background: var(--page); color: var(--text); font-family: var(--font); padding: var(--space-3);
@@ -111,6 +119,10 @@ summary { cursor: pointer; }
   vertical-align: top; overflow-wrap: anywhere; }
 .unknown { color: #a11; }
 """
+LAYOUT_CSS = """
+.samples.wide { grid-template-columns: minmax(0, 1fr); }
+.changes { margin: 8px 0 0; padding-left: 24px; font-size: 14px; }
+"""
 
 
 class FragmentCheck(HTMLParser):
@@ -125,12 +137,15 @@ class FragmentCheck(HTMLParser):
         self.open = []
         self.output = []
         self.primaries = 0
+        self.controls = []
 
     def report(self, message):
         self.problems.append(f"{self.getpos()[0]} 行目: {message}")
 
     def handle_data(self, data):
         self.output.append(html.escape(data))
+        if self.controls and {"button", "label"} & set(self.open):
+            self.controls[-1][1].append(data)
 
     def handle_comment(self, data):
         self.report("コメントは使えない")
@@ -164,6 +179,10 @@ class FragmentCheck(HTMLParser):
                     self.report(f"class {unknown} は使えない")
         rebuilt = "".join(f' {name}="{html.escape(value or "")}"' for name, value in attrs)
         self.output.append(f"<{tag}{rebuilt}>")
+        if tag in ("button", "label") or (tag == "input" and "label" not in self.open):
+            given = dict(attrs)
+            fallback = given.get("aria-label") or given.get("placeholder") or given.get("value") or ""
+            self.controls.append((fallback, []))
         if tag not in VOID:
             self.open.append(tag)
 
@@ -178,6 +197,10 @@ class FragmentCheck(HTMLParser):
         if not self.open or self.open.pop() != tag:
             self.report(f"</{tag}> の対応が合わない")
         self.output.append(f"</{tag}>")
+
+    def control_names(self):
+        """ボタンと入力欄の名前。文字がなければ aria-label などを使う。"""
+        return [" ".join(" ".join(texts).split()) or fallback.strip() for fallback, texts in self.controls]
 
 
 def load():
@@ -194,7 +217,7 @@ def load():
     return data
 
 
-def check_fragment(fragment):
+def inspect_fragment(fragment, single_primary=True):
     checker = FragmentCheck()
     checker.feed(fragment)
     if "<" in checker.rawdata:
@@ -202,11 +225,108 @@ def check_fragment(fragment):
     checker.close()
     if checker.open:
         checker.problems.append(f"閉じていない要素: {', '.join(checker.open)}")
-    if checker.primaries > 1:
+    if single_primary and checker.primaries > 1:
         checker.problems.append(f"primary は1つにする（今は {checker.primaries}）")
     if not fragment.strip():
         checker.problems.append("断片が空")
+    return checker
+
+
+def check_fragment(fragment):
+    checker = inspect_fragment(fragment)
     return checker.problems, "".join(checker.output)
+
+
+def is_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def read_values(path):
+    """リポジトリの定義から写した値を読む。形は {"name": 名前, "values": {キー: [値, 場所か null]}}。"""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not is_text(data.get("name")) or not isinstance(data.get("values"), dict):
+        raise ValueError("値のファイルに name と values を書く")
+    values = data["values"]
+    missing = [key for key in SAMPLE_KEYS if key not in values]
+    unknown = sorted(set(values) - set(KEYS))
+    if missing or unknown:
+        raise ValueError(f"値の過不足: 足りない {', '.join(missing) or 'なし'} / 知らない {', '.join(unknown) or 'なし'}")
+    for key, entry in values.items():
+        if not (isinstance(entry, list) and len(entry) == 2 and is_text(entry[0])
+                and (entry[1] is None or is_text(entry[1]))):
+            raise ValueError(f"{key} は [値, 定義の場所] で書く。定義にない値は場所を null にする")
+        if set(entry[0]) & set(";{}"):
+            raise ValueError(f"{key} の値に ; {{ }} は使えない")
+    return data["name"], values
+
+
+def read_plan(path):
+    """構成案を読み、今の画面の項目がどの案でも扱いを決めてあることを確かめる。"""
+    plan = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(plan, dict):
+        raise ValueError("構成案は JSON のオブジェクトで書く")
+    for key in ("title", "purpose", "recommend", "reason", "current"):
+        if not is_text(plan.get(key)):
+            raise ValueError(f"{key} を書く")
+    if not isinstance(plan.get("wide", False), bool):
+        raise ValueError("wide は true か false で書く")
+    items, options = plan.get("items"), plan.get("options")
+    if not isinstance(items, list) or not items:
+        raise ValueError("items に今の画面の項目を書く")
+    for item in items:
+        if not isinstance(item, dict) or not is_text(item.get("name")) or item.get("kind") not in KINDS:
+            raise ValueError(f"items は name と kind（{'、'.join(KINDS)}）で書く: {item}")
+    names = [item["name"] for item in items]
+    if len(set(names)) != len(names):
+        raise ValueError("items の name が重複している")
+    if not isinstance(options, list) or not 2 <= len(options) <= 3:
+        raise ValueError("options に新しい構成を2つか3つ書く")
+    for option in options:
+        if not isinstance(option, dict) or not all(is_text(option.get(key)) for key in ("name", "aim", "fragment")):
+            raise ValueError("options には name、aim、fragment を書く")
+        if not isinstance(option.get("items"), dict):
+            raise ValueError(f"{option['name']}: items に項目ごとの扱いを書く")
+    option_names = [option["name"] for option in options]
+    if len({CURRENT, *option_names}) != len(options) + 1:
+        raise ValueError(f"options の name は重複させず、「{CURRENT}」も使わない")
+    if plan["recommend"] not in (CURRENT, *option_names):
+        raise ValueError(f"recommend は「{CURRENT}」か options の name にする")
+
+    problems = []
+
+    def read_fragment(label, name, single_primary=True):
+        checker = inspect_fragment((path.parent / name).read_text(encoding="utf-8"), single_primary)
+        problems.extend(f"{label}: {problem}" for problem in checker.problems)
+        controls = checker.control_names()
+        if "" in controls:
+            problems.append(f"{label}: 名前のないボタンか入力欄がある。文字か aria-label を付ける")
+        return "".join(checker.output), {control for control in controls if control}
+
+    # 今の画面は主ボタンが複数あっても、そのまま描く
+    current, current_controls = read_fragment(CURRENT, plan["current"], single_primary=False)
+    operations = {item["name"] for item in items if item["kind"] == "操作"}
+    for control in sorted(current_controls - operations):
+        problems.append(f"{CURRENT}: 「{control}」が items の操作にない")
+    layouts = [{"name": CURRENT, "aim": "", "html": current, "changes": []}]
+    for option in options:
+        label, treatments = option["name"], option["items"]
+        output, controls = read_fragment(label, option["fragment"])
+        for name in sorted(set(treatments) - set(names)):
+            problems.append(f"{label}: 「{name}」が構成案の items にない")
+        changes = []
+        for name in names:
+            treatment = treatments.get(name)
+            if treatment == KEEP:
+                if name in current_controls - controls:
+                    problems.append(f"{label}: 「{name}」は残すとあるのに断片にない")
+                continue
+            action, _, note = treatment.partition(":") if isinstance(treatment, str) else ("", "", "")
+            if action.strip() not in CHANGES or not note.strip():
+                problems.append(f"{label}: 「{name}」の扱いを「残す」「まとめる: まとめ先」「消す: 理由」で書く")
+                continue
+            changes.append((action.strip(), name, note.strip()))
+        layouts.append({"name": label, "aim": option["aim"], "html": output, "changes": changes})
+    return plan, layouts, problems
 
 
 def value_rows(system):
@@ -263,6 +383,59 @@ def render_samples(data, fragment, title, recommend, reason):
 """
 
 
+def render_layouts(plan, layouts, look, values):
+    """values は {キー: (値, 出典の HTML)}。"""
+    style = html.escape("; ".join(f"--{key}: {values[key][0]}" for key in SAMPLE_KEYS))
+    samples = []
+    for number, layout in enumerate(layouts):
+        mark = '<span class="mark">推奨</span>' if layout["name"] == plan["recommend"] else ""
+        aim = f"<p class=\"fits\">{html.escape(layout['aim'])}</p>" if layout["aim"] else ""
+        changes = "".join(f"<li>{action}: {html.escape(name)}（{html.escape(note)}）</li>"
+                          for action, name, note in layout["changes"])
+        if number:
+            changes = f'<ul class="changes">{changes or "<li>今の項目をすべて残す</li>"}</ul>'
+        samples.append(f"""<section {LAYOUT_MARK}{number}">
+<h2 class="sample-name">{html.escape(layout['name'])}{mark}</h2>
+{aim}
+<div class="frame"><div class="screen" style="{style}">
+{layout['html']}
+</div></div>
+{changes}
+</section>""")
+    rows = "\n".join(f"<tr><th>{LABELS[key]}</th><td>{html.escape(values[key][0])}</td><td>{values[key][1]}</td></tr>"
+                     for key in SAMPLE_KEYS)
+    items = "\n".join(f"<tr><th>{item['kind']}</th><td>{html.escape(item['name'])}</td></tr>" for item in plan["items"])
+    title = html.escape(plan["title"])
+    return f"""<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}の構成案</title>
+<style>{PAGE_CSS}{LAYOUT_CSS}{SCREEN_CSS}</style>
+</head>
+<body>
+<main>
+<h1 class="page-title">推奨: {html.escape(plan['recommend'])}</h1>
+<p class="pick">{html.escape(plan['reason'])}<br>{title}の目的: {html.escape(plan['purpose'])}<br>見た目は{html.escape(look)}の値でそろえた簡易な再現</p>
+<div class="samples{' wide' if plan.get('wide') else ''}">
+{chr(10).join(samples)}
+</div>
+<details><summary>今の画面にある項目（{len(plan['items'])} 件）</summary>
+<table class="values">
+{items}
+</table></details>
+<details><summary>使った値と出典</summary>
+<table class="values">
+{rows}
+</table></details>
+</main>
+</body>
+</html>
+"""
+
+
 def render_spec(data, system_id):
     system = data["systems"][system_id]
     lines = [f"# デザイン仕様: {system['name']}", "",
@@ -278,10 +451,56 @@ def render_spec(data, system_id):
     return "\n".join(lines) + "\n"
 
 
+def write_page(path, page, mark, overwrite):
+    if overwrite and path.exists() and mark not in path.read_text(encoding="utf-8", errors="replace"):
+        print(f"FAIL: 見本ではないファイルは上書きしない: {path}", file=sys.stderr)
+        return 1
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with path.open("w" if overwrite else "x", encoding="utf-8") as output:
+            output.write(page)
+    except FileExistsError:
+        print(f"FAIL: 同じ名前のファイルがある: {path}", file=sys.stderr)
+        return 1
+    print(f"PASS: {path}")
+    return 0
+
+
+def run_layouts(data, args):
+    try:
+        plan, layouts, problems = read_plan(args.plan)
+        if args.values:
+            look, given = read_values(args.values)
+            values = {key: (given[key][0], "未確認（仮の値）" if given[key][1] is None else html.escape(given[key][1]))
+                      for key in SAMPLE_KEYS}
+        else:
+            system = data["systems"][args.system]
+            look = system["name"]
+            values = {}
+            for key in SAMPLE_KEYS:
+                value, token, source = system["values"][key]
+                origin = "未確認（仮の値）" if source is None else html.escape(system["sources"][source])
+                values[key] = (value, f"{html.escape(token)}、{origin}")
+    except (ValueError, OSError) as error:
+        problems = [str(error)]
+    if problems:
+        for problem in problems:
+            print(f"FAIL: {problem}", file=sys.stderr)
+        return 1
+    return write_page(args.output, render_layouts(plan, layouts, look, values), LAYOUT_MARK, args.overwrite)
+
+
 def main():
     data = load()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
+    layouts = commands.add_parser("layouts")
+    layouts.add_argument("plan", type=Path)
+    layouts.add_argument("output", type=Path)
+    look = layouts.add_mutually_exclusive_group(required=True)
+    look.add_argument("--system", choices=data["order"])
+    look.add_argument("--values", type=Path, help="リポジトリの定義から写した値")
+    layouts.add_argument("--overwrite", action="store_true", help="同じ名前の構成案を作り直す")
     samples = commands.add_parser("samples")
     samples.add_argument("fragment", type=Path)
     samples.add_argument("output", type=Path)
@@ -296,25 +515,16 @@ def main():
     if args.command == "spec":
         sys.stdout.write(render_spec(data, args.system))
         return 0
+    if args.command == "layouts":
+        return run_layouts(data, args)
 
     problems, fragment = check_fragment(args.fragment.read_text(encoding="utf-8"))
     if problems:
         for problem in problems:
             print(f"FAIL: {problem}", file=sys.stderr)
         return 1
-    if args.overwrite and args.output.exists() and \
-            'class="sample" data-system="' not in args.output.read_text(encoding="utf-8", errors="replace"):
-        print(f"FAIL: 見本ではないファイルは上書きしない: {args.output}", file=sys.stderr)
-        return 1
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with args.output.open("w" if args.overwrite else "x", encoding="utf-8") as output:
-            output.write(render_samples(data, fragment, args.title, args.recommend, args.reason))
-    except FileExistsError:
-        print(f"FAIL: 同じ名前のファイルがある: {args.output}", file=sys.stderr)
-        return 1
-    print(f"PASS: {args.output}")
-    return 0
+    page = render_samples(data, fragment, args.title, args.recommend, args.reason)
+    return write_page(args.output, page, SAMPLE_MARK, args.overwrite)
 
 
 if __name__ == "__main__":
