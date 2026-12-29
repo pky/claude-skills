@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-const root = '/home/user/Documents/cos'
+const root = '/home/user/works/documents/cos'
 const inboxPath = root + '/inbox.json'
 const backup = inboxPath + '.bak'
 const replied = root + '/replied/wC_p1.json'

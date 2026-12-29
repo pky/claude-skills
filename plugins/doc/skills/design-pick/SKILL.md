@@ -116,7 +116,7 @@ python3 <skill>/scripts/design_pick.py layouts <構成案.json> <保存先>/<名
 python3 <skill>/scripts/design_pick.py samples <断片.html> <保存先>/<名前>.html --title <画面名> --recommend <id> --reason <理由>
 ```
 
-- 保存先は、Git リポジトリの中なら `~/Documents/<リポジトリ名>/design-pick/`、外なら `~/Documents/design-pick/`。フォルダはスクリプトが作る。同じ名前のファイルがあると `FAIL` になるので、末尾に `-2` を付ける。この作業で自分が作った見本を直すときだけ `--overwrite` を付ける
+- 保存先は、Git リポジトリの中なら `~/works/documents/<リポジトリ名>/design-pick/`、外なら `~/works/documents/design-pick/`。フォルダはスクリプトが作る。同じ名前のファイルがあると `FAIL` になるので、末尾に `-2` を付ける。この作業で自分が作った見本を直すときだけ `--overwrite` を付ける
 - `FAIL` が出たら断片を直して打ち直す。スクリプトと `assets/systems.json` の値は、見本を良く見せるために変えない
 - `PASS` のあと画面で開き、広い幅と狭い幅で崩れがないかを見る。画面を開けない環境では未確認と伝える
 - 見本は公式の値を当てた簡易な再現で、公式の部品そのものではないこと、端末にない書体は別の書体で表示されること、値は `retrieved` の日のもので、選んだあとに最新を読み直すことを利用者に伝える

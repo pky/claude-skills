@@ -421,7 +421,7 @@ export const register: Register = on => {
         if (await $.env.get('HERDR_ENV') === '1') {
           runtime.binary = await $.env.get('HERDR_BIN_PATH') || 'herdr'
           runtime.cwd = e.cwd
-          runtime.root = `${await $.env.get('HOME')}/Documents/cos`
+          runtime.root = `${await $.env.get('HOME')}/works/documents/cos`
           runtime.path = runtime.root + '/panel.json'
           if (runtime.inbox.root !== runtime.root || runtime.inbox.binary !== runtime.binary) {
             runtime.inbox = new InboxStore(runtime.root, runtime.binary)

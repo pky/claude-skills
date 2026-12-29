@@ -791,7 +791,7 @@ def main():
     commands.add_parser("ensure", help="現在の版のサーバーを起動する")
     commands.add_parser("open", help="現在の版のサーバーで報告一覧を開く")
     args = parser.parse_args()
-    root = Path(os.environ.get("HTML_SHARE_ROOT", "~/Documents/html-share")).expanduser()
+    root = Path(os.environ.get("HTML_SHARE_ROOT", "~/works/documents/html-share")).expanduser()
     try:
         if args.command == "publish":
             publish(root.resolve(), args)

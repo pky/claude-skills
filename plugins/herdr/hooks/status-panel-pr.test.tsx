@@ -23,7 +23,7 @@ test('次の作業でペインのPR記録が更新されても完了時のPR情�
   const now = 1700000000000
   const clock = mock.clock(on, { now })
   mock.env(on, { HERDR_ENV: '1', HOME: '/home/user' })
-  const root = '/home/user/Documents/cos'
+  const root = '/home/user/works/documents/cos'
   const path = root + '/prs/w_1.json'
   const work = {
     repo: 'example/app', branch: 'feature/demo', number: 12, at: now - 2,
@@ -90,7 +90,7 @@ test('作業状況でPRの作成からマージまでを追い、次の依頼で
   const now = new Date(2026, 11, 24, 9, 1).getTime()
   const clock = mock.clock(on, { now })
   mock.env(on, { HERDR_ENV: '1', HOME: '/home/user' })
-  const root = '/home/user/Documents/cos'
+  const root = '/home/user/works/documents/cos'
   const files = new Map<string, string>()
   const versions = new Map<string, number>()
   const worker = {

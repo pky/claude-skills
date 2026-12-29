@@ -46,7 +46,7 @@ test('窓口だけに作業状況を表示し、幅が狭いときは件数を1�
       isStdoutTruncated: false, isStderrTruncated: false,
     } }
   })
-  const panelPath = '/home/user/Documents/cos/panel.json'
+  const panelPath = '/home/user/works/documents/cos/panel.json'
   on('fs.exists', (_, e) => ({ value: e.path === panelPath }))
   on('fs.read', () => ({ value: JSON.stringify(panel) }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
