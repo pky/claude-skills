@@ -8,7 +8,7 @@ shopt -s nocasematch
 
 base=${1-origin/main}
 max_lines=${RISK_LEVEL_MAX_LINES:-400}
-log_path=${RISK_LEVEL_LOG:-${HOME:+$HOME/Documents/risk-level/log.tsv}}
+log_path=${RISK_LEVEL_LOG:-${HOME:+$HOME/works/documents/risk-level/log.tsv}}
 
 fail() {
   printf 'risk-level: %s\n' "$1" >&2

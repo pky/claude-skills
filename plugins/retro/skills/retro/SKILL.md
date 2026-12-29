@@ -97,11 +97,11 @@ Codex の token  テスト作成 <M> / 実装 <M> / レビュー <M> / その他
 
 - 2回以上起きたものは、指示を足すより hook や検査スクリプトで止める案にする
 - 許可の追加で済むものは、自分で案を書かず `/fewer-permission-prompts` を勧める
-- 通常のときは、~/Documents/retro/ にある前回の報告の自律 merge 率と今回の値を並べて書き、前回から足したルールや hook の採否の根拠にする
+- 通常のときは、~/works/documents/retro/ にある前回の報告の自律 merge 率と今回の値を並べて書き、前回から足したルールや hook の採否の根拠にする
 - 通常のときは、2r の件数を前回の報告の値と並べる。前回の報告に 2r の行がなければ「前回なし」、0件なら「0件」と書く。足す項目の候補は、直す先の案に「<リポジトリ>/AGENTS.md の障害チェックリストに、きっかけ、確かめること、元の PR を足す」の形で出す。守られなかった項目は、同じ項目に期間内で2件以上当たったら hook や検査スクリプトで止める案にする。全文には候補ごとに、修正した PR、元の PR（または未確認）、当てはまった項目か「なし」か「修正で足し済み」か「取れなかった」を書く
 - 通常のときは、Codex の token として context.json の codex_roles の tokens を 100 万単位で書く。大きい文脈の割合は context の claude_main（統括の会話）と codex の over_100k_token_share と over_200k_token_share で、要求1回の文脈が10万・20万 token 以上だった要求が使った token の割合を示す。null は「なし」と書く。どちらも前回の報告の値と並べ、テストの書き方や会話の区切り方のルールが効いたかの根拠にする
 - 通常のときは、キャッシュとして context.json の cache の claude_main から write_tokens と read_tokens を 100 万単位で、unread_write_share を % で書く。読まれなかった書き込みは、次の要求に読まれずに終わった書き込み（会話の終わり、期限切れ、圧縮での書き換え）を示す。null は「なし」と書く。前回の報告の値と並べ、割合が上がっていれば、長い文脈のまま終えた会話や、時間を空けて再開した会話がないかを直す先の案の候補にする
-- 全文（各グループの例、照合したルールの場所、判断の理由）は ~/Documents/retro/YYYY-MM-DD-HHMM.md に保存する。診断の全文（2d の表と 2c の一覧）は ~/Documents/retro/YYYY-MM-DD-HHMM-diagnose.md に保存する。前回の値と並べるときは、名前に -diagnose の付かない通常の報告だけを読む
+- 全文（各グループの例、照合したルールの場所、判断の理由）は ~/works/documents/retro/YYYY-MM-DD-HHMM.md に保存する。診断の全文（2d の表と 2c の一覧）は ~/works/documents/retro/YYYY-MM-DD-HHMM-diagnose.md に保存する。前回の値と並べるときは、名前に -diagnose の付かない通常の報告だけを読む
 
 全文を保存したら、html-report skill を呼んで報告を HTML にし、公開する。
 

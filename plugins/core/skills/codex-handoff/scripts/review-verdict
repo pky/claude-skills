@@ -4,7 +4,7 @@ set -u
 set -o pipefail
 export LC_ALL=C
 
-log_path=${REVIEW_VERDICT_LOG-$HOME/Documents/review-verdict/log.tsv}
+log_path=${REVIEW_VERDICT_LOG-$HOME/works/documents/review-verdict/log.tsv}
 
 fail() {
   printf 'review-verdict: %s\n' "$1" >&2
